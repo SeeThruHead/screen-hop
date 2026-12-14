@@ -49,6 +49,7 @@ const XKB_V1: u32 = 1;
 #[derive(Parser)]
 #[command(
     name = "hop-host",
+    version,
     about = "Show this Wayland desktop to machines the policy allows, and take their input"
 )]
 struct Cli {

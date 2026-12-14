@@ -59,6 +59,7 @@ const WHEEL_UNITS_PER_NOTCH: i32 = 120;
 #[derive(Parser)]
 #[command(
     name = "hop-viewer",
+    version,
     about = "Show another machine's screen on this Wayland desktop"
 )]
 struct Cli {

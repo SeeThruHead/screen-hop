@@ -15,6 +15,7 @@ const INPUT_IDLE_SINCE: u32 = 2;
 #[derive(Parser)]
 #[command(
     name = "hop-idle",
+    version,
     about = "Print `idle` after this long without keyboard or mouse input and `active` when input comes back, ignoring idle inhibitors"
 )]
 struct Options {

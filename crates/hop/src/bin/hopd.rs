@@ -32,6 +32,7 @@ enum InputWatchKind {
 #[derive(Parser)]
 #[command(
     name = "hopd",
+    version,
     about = "The screen-hop daemon: links, policy, wake-ups, pixels and input"
 )]
 struct Options {

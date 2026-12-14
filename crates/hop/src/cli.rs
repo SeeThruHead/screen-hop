@@ -23,6 +23,7 @@ use crate::view::{self, ViewReason, ViewRequest};
 #[derive(Parser)]
 #[command(
     name = "hop",
+    version,
     about = "Show one machine's screen on another, and wake each other up"
 )]
 pub struct Cli {
