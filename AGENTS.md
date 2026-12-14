@@ -11,7 +11,7 @@ Read `docs/design.md` first. Tickets live in `.tickets/` (the `tk` CLI); the epi
 ## How it starts
 
 - `hop init --name <machine>` writes `~/.config/screen-hop/identity.json` (mode 600) and a default-deny `policy.yaml`.
-- `hopd` reads identity and policy, opens `~/.local/state/screen-hop/hop.db`, listens on `--listen` (default `0.0.0.0:49380`), writes the bound address to `hopd.addr`, serves `hopd.sock`, and holds a link to every machine that has `reach` addresses and a non-empty grant.
+- `hopd` reads identity and policy, opens `~/.local/state/screen-hop/hop.db`, listens on `--listen` (default `0.0.0.0:49380`), writes the bound address to `hopd.addr`, serves `hopd.sock` (JSON control) and `frames.sock` (capture sources and viewers, see "Frame socket" in the design), and holds a link to every machine that has `reach` addresses and a non-empty grant.
 - `--config-dir`, `--state-dir` (or `HOP_CONFIG_DIR`, `HOP_STATE_DIR`) point both binaries at another instance. Test against an isolated instance, never Shane's running one.
 
 ## Architecture rules

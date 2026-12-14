@@ -34,9 +34,52 @@ Every machine runs `hopd`, a Rust daemon that owns everything that crosses betwe
 | `hop-proto` | `Message`, postcard codec, Noise XX handshake, chunked encrypted framing | Pure codec, one stateful session |
 | `hop-transport` | Link kinds, candidate ranking, `Backend`, `dial_best`/`dial_faster` | Pure ranking, I/O at the edge |
 | `hop-store` | SQLite outbox and inbox | The only persistence |
-| `hop` | `hopd` and the `hop` CLI: sessions, peers, outbox/inbox workers, notifier, control socket, metrics | Orchestration |
+| `hop-codec` | `Frame`, the changed-tile encoder, `Picture` (decoded tiles), the wire `Tile` | Pure |
+| `hop` | `hopd` and the `hop` CLI: sessions, peers, outbox/inbox workers, notifier, control socket, frame socket, pixels and input channels, metrics | Orchestration |
 
-Later: `hop-codec` (changed-tile codec), `hop-viewer` (Linux viewer), `macos/` (Swift package).
+Later: `hop-viewer` (Linux viewer), `macos/` (Swift package).
+
+## Changed-tile codec (M1, lossless)
+
+A frame is BGRA, 4 bytes a pixel, rows packed. It is cut into 128x64 tiles, row-major; tiles on the right and bottom edges are cropped to the frame. `encode(previous, next)` compares every tile with the previous frame and sends only changed ones, each as the cheapest of: `Solid` (one colour), `CopyFrom` (a tile-aligned tile of the previous frame with the same bytes, found through an xxh3 index and checked byte for byte), `Lz4` (raw LZ4 block, no size header; the tile's size is known from its rectangle) when smaller, or `Raw`. A static screen encodes to zero tiles; a resize or the first frame on a link sends every tile. The decoder keeps a `Picture`, one shared buffer per tile, so a copy is a reference-count bump and a viewer can be handed only the tiles whose buffer changed. Numbers at 5120x2880 are in the codec commit and `cargo bench -p hop-codec`.
+
+Each link encodes against the last frame it actually sent, so a frame dropped for one slow link never corrupts another. The capture source never encodes; hopd does.
+
+## Frame socket (version 1)
+
+Capture sources and viewers talk to hopd over one Unix stream socket, `$STATE/frames.sock` (default `~/.local/state/screen-hop/frames.sock`), next to the JSON control socket `hopd.sock`. They never touch the network or the codec: a capture source writes whole BGRA frames and injects the input it is handed, and a viewer receives raw BGRA tile rectangles to blit and writes input.
+
+Every message is a 4-byte little-endian length of the body, then the body. The body's first byte is its type. All integers are little-endian; `u8` booleans are 0 or 1. Markers are `u64` chosen by the viewer; 0 means none. Bodies over 256 MiB are refused.
+
+The client's first message is `Hello`; hopd answers `Welcome` or `Refused` and closes after `Refused`. hopd waits 5 s for `Hello`.
+
+| Type | Name | Direction | Body after the type byte |
+|---|---|---|---|
+| `0x01` | Hello | client to hopd | `u16 version` (1), `u8 role` (1 capture, 2 viewer), `u8 name_len`, `name` (UTF-8; the peer machine to watch, empty for capture) |
+| `0x81` | Welcome | hopd to client | `u16 version`, `u16 tile_width`, `u16 tile_height` |
+| `0x8F` | Refused | hopd to client | UTF-8 reason to the end of the body |
+| `0x10` | Frame | capture to hopd | `u64 seq`, `u64 age_micros`, `u64 echoes_marker`, `u32 width`, `u32 height`, `u32 stride`, then pixels: `height` rows of `stride` bytes, each starting with `width * 4` BGRA bytes |
+| `0x30` | Input | viewer to hopd, and hopd to capture | `u64 marker`, `u8 kind`, then by kind: 1 move `i32 x, i32 y`; 2 button `u8 button, u8 down`; 3 scroll `i32 dx, i32 dy`; 4 key `u32 code, u8 down, u32 modifiers` |
+| `0x90` | Link | hopd to viewer | `u8 up`, `u8 pixels` (the link carries this peer's screen here), `u8 input` (the link carries input from here) |
+| `0xA0` | Tiles | hopd to viewer | `u64 seq`, `u64 echoes_marker`, `u64 received_age_micros`, `u32 width`, `u32 height`, `u8 full`, `u32 count`, then `count` times: `u32 x, u32 y, u32 w, u32 h` and `w * h * 4` BGRA bytes, rows packed |
+
+Capture source:
+
+- Refused when this machine's policy sends pixels to no machine. One capture source is attached at a time; a newer one takes input over.
+- `seq` is the capture's own frame counter and reaches the viewer unchanged. `age_micros` is how long before writing the message the frame was captured (its own clock); hopd turns it into `captured_at` on its clock, so the two never need a shared clock.
+- `echoes_marker` is the newest input marker already painted into this frame, repeated on later frames until a newer one arrives; 0 until the first.
+- Write frames as fast as they are captured. hopd keeps only the newest frame for each link; a link busy sending skips to the newest frame when it is free. Nothing queues without bound.
+- Inject every `Input` hopd sends, in order. hopd never drops input: a slow capture source holds up the link instead.
+
+Viewer:
+
+- Refused when this machine's policy does not receive pixels from the named machine. Otherwise it stays attached across link drops; `Link` says what the current link carries, sent at attach and on every change.
+- The first `Tiles` after attaching, after a resize, or after hopd starts covers the whole screen and has `full` set; later ones carry only changed tiles. Apply them in order onto a `width` x `height` BGRA canvas.
+- A slow viewer is never queued for: hopd keeps the newest decoded picture and, once the viewer has read the last batch, sends every tile that changed since the picture that viewer last got.
+- Input-to-photon latency: send `Input` with a fresh marker, note the time on your own clock, and stop the clock at the first `Tiles` whose `echoes_marker` is that marker. hopd records the same as `input_echoed` in its metrics.
+- Input with no link carrying input is discarded and recorded as `input_discarded`; `Link.input` tells the viewer beforehand.
+
+Channels behind the socket: a link builds its pixel sender only when `Agreed` allows pixels out, its pixel inbox only when pixels in, its input sender only when input out, and its input inbox only when input in. A message for a missing one closes the link as a protocol violation.
 
 ## Policy
 
@@ -140,6 +183,7 @@ then by interface link speed. Per peer, a state machine runs `Dial -> Run -> Wai
 Performance is hill-climbed later with the autoresearch skill, keeping only changes that improve fixed measurements, so the core is measurable from the start:
 
 - Every frame carries `captured_at` and `encoded_at`; every input event carries `sent_at` and an optional `marker`. The host paints the marker into the next frame and echoes it in `echoes_marker`, so the viewer measures input-to-photon latency from its own clock. `Ping`/`Pong` give round trip and clock offset.
+- Frames and input add `frame_sent` (capture to encode, encode time, tiles, bytes), `frame_received` (decode time), `frame_delivered` (receive to viewer), sampled every 30th `seq` so a long session does not fill the disk; `input_sent`, `input_delivered` for marked input; `input_echoed` (input to the frame that echoes its marker, viewer side, one clock); `input_discarded` always.
 - hopd writes typed timing events to `metrics.jsonl` (later also OTLP to the homelab Grafana stack): link up with handshake time, upgrades, round trips, wake sent, acked (enqueue to ack), received, shown (receive to show), clicked (show to click). Viewer and back action add `view_shown` and `back_done` with their durations.
 - `hop bench --json` (ticketed) reports input-to-photon latency, frame rate at full resolution, text sharpness (SSIM and PSNR on a reference text pattern against the source), click-to-remote-screen time, back-action time, and CPU and GPU use from the OS, on the Mac mini and STHDEV pair.
 
@@ -162,6 +206,9 @@ Levels as in AGENTS.md: 1 impossible state, 2 types, 3 checked constructor, 4 mo
 | Two machines share a key | Policy parse refuses it | 3 |
 | Plain-text link | The only way to get a `Session` is the Noise handshake | 1 |
 | Stale link entry after a dropped session | Registration is a drop guard; background tasks live in a `JoinSet` dropped with the session | 1 |
+| Frames pile up behind a slow link or viewer | Captures and decoded pictures sit in latest-only `watch` slots; a link encodes against what it last sent, a viewer gets tiles changed since what it last got | 1 |
+| Input dropped under load | Input sends are awaited end to end (socket, link queue, capture queue); only a missing link or capture source discards, and says so in metrics | 1 |
+| Corrupt or partial picture shown | `Picture::decode` refuses unknown, duplicate, wrong-length or source-less tiles and a first frame with gaps; the link closes | 3, 5 |
 
 ## Ports
 

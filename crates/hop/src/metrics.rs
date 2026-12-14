@@ -74,6 +74,53 @@ pub enum Event {
         peer: String,
         reason: String,
     },
+    FrameClientAttached {
+        role: String,
+        peer: Option<String>,
+    },
+    FrameClientRefused {
+        role: String,
+        reason: String,
+    },
+    FrameSent {
+        peer: String,
+        seq: u64,
+        tiles: usize,
+        bytes: usize,
+        capture_to_encode_micros: u64,
+        encode_micros: u64,
+    },
+    FrameReceived {
+        peer: String,
+        seq: u64,
+        tiles: usize,
+        decode_micros: u64,
+    },
+    FrameDelivered {
+        peer: String,
+        seq: u64,
+        tiles: usize,
+        receive_to_deliver_micros: u64,
+    },
+    InputSent {
+        peer: String,
+        seq: u64,
+        marker: Option<u64>,
+    },
+    InputDelivered {
+        peer: String,
+        seq: u64,
+        marker: Option<u64>,
+    },
+    InputDiscarded {
+        peer: String,
+        reason: String,
+    },
+    InputEchoed {
+        peer: String,
+        marker: u64,
+        input_to_frame_micros: u64,
+    },
 }
 
 #[derive(Serialize)]

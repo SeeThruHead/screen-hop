@@ -30,6 +30,10 @@ impl Paths {
         self.state.join("hopd.sock")
     }
 
+    pub fn frames(&self) -> PathBuf {
+        self.state.join("frames.sock")
+    }
+
     pub fn metrics(&self) -> PathBuf {
         self.state.join("metrics.jsonl")
     }

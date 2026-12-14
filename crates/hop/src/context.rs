@@ -1,16 +1,18 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hop_policy::{Agreed, MachineName, Policy};
-use hop_proto::Message;
+use hop_proto::{Message, MonoMicros};
 use hop_store::{Store, StoreError};
 use hop_wakeup::{UnixMillis, Wakeup};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 
 use crate::identity::Me;
+use crate::input::{CaptureInput, InputSender};
 use crate::metrics::Metrics;
 use crate::notifier::Notifier;
+use crate::pixels::{Captured, Shown};
 
 #[derive(Clone)]
 pub struct WakeupSender(mpsc::Sender<Message>);
@@ -34,8 +36,12 @@ pub struct LinkHandle {
     pub address: String,
     pub agreed: Agreed,
     pub wakeup: Option<WakeupSender>,
+    pub input: Option<InputSender>,
     pub since: UnixMillis,
 }
+
+pub type ScreenFeed = watch::Sender<Option<Arc<Captured>>>;
+pub type ViewFeed = watch::Sender<Option<Arc<Shown>>>;
 
 pub struct Context {
     pub me: Me,
@@ -44,13 +50,22 @@ pub struct Context {
     pub metrics: Metrics,
     pub notifier: Notifier,
     pub links: Mutex<HashMap<MachineName, LinkHandle>>,
+    pub links_changed: watch::Sender<u64>,
     pub outbox_due: Notify,
     pub inbox_changed: Notify,
     pub listen: String,
-    next_link: AtomicU64,
+    pub screen: ScreenFeed,
+    pub capture_input: Mutex<Option<CaptureInput>>,
+    pub views: Mutex<HashMap<MachineName, ViewFeed>>,
+    pub input_markers: Mutex<HashMap<u64, MonoMicros>>,
+    next_id: AtomicU64,
 }
 
 pub type Shared = Arc<Context>;
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 impl Context {
     pub fn new(parts: ContextParts) -> Shared {
@@ -61,56 +76,89 @@ impl Context {
             metrics: parts.metrics,
             notifier: parts.notifier,
             links: Mutex::new(HashMap::new()),
+            links_changed: watch::Sender::new(0),
             outbox_due: Notify::new(),
             inbox_changed: Notify::new(),
             listen: parts.listen,
-            next_link: AtomicU64::new(1),
+            screen: watch::Sender::new(None),
+            capture_input: Mutex::new(None),
+            views: Mutex::new(HashMap::new()),
+            input_markers: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
         })
     }
 
     pub fn next_link_id(&self) -> u64 {
-        self.next_link.fetch_add(1, Ordering::Relaxed)
+        self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
     pub fn with_store<T>(
         &self,
         work: impl FnOnce(&mut Store) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let mut store = self
-            .store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        work(&mut store)
+        work(&mut locked(&self.store))
     }
 
     pub fn link_to(&self, peer: &MachineName) -> Option<LinkHandle> {
-        self.links_snapshot().get(peer).cloned()
+        locked(&self.links).get(peer).cloned()
     }
 
     pub fn links_snapshot(&self) -> HashMap<MachineName, LinkHandle> {
-        self.links
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        locked(&self.links).clone()
     }
 
     pub fn register(&self, peer: &MachineName, link: LinkHandle) {
-        self.links
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(peer.clone(), link);
+        locked(&self.links).insert(peer.clone(), link);
+        self.links_changed.send_modify(|version| *version += 1);
     }
 
     pub fn unregister(&self, peer: &MachineName, link_id: u64) {
-        let mut links = self
-            .links
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if links.get(peer).is_some_and(|link| link.id == link_id) {
-            links.remove(peer);
+        let removed = {
+            let mut links = locked(&self.links);
+            let current = links.get(peer).is_some_and(|link| link.id == link_id);
+            current.then(|| links.remove(peer)).flatten()
+        };
+        if removed.is_some() {
+            self.links_changed.send_modify(|version| *version += 1);
         }
     }
+
+    pub fn view_of(&self, peer: &MachineName) -> ViewFeed {
+        locked(&self.views)
+            .entry(peer.clone())
+            .or_insert_with(|| watch::Sender::new(None))
+            .clone()
+    }
+
+    pub fn capture_input(&self) -> Option<CaptureInput> {
+        locked(&self.capture_input).clone()
+    }
+
+    pub fn attach_capture(&self, input: CaptureInput) {
+        *locked(&self.capture_input) = Some(input);
+    }
+
+    pub fn detach_capture(&self, id: u64) {
+        let mut current = locked(&self.capture_input);
+        if current.as_ref().is_some_and(|input| input.id == id) {
+            *current = None;
+        }
+    }
+
+    pub fn marker_sent(&self, marker: u64, at: MonoMicros) {
+        let mut markers = locked(&self.input_markers);
+        if markers.len() >= MARKERS_KEPT {
+            markers.clear();
+        }
+        markers.insert(marker, at);
+    }
+
+    pub fn marker_echoed(&self, marker: u64) -> Option<MonoMicros> {
+        locked(&self.input_markers).remove(&marker)
+    }
 }
+
+const MARKERS_KEPT: usize = 256;
 
 pub struct ContextParts {
     pub me: Me,

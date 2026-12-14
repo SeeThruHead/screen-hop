@@ -1,9 +1,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
+use hop::frames::wire::{
+    CapturedFrame, ClientMessage, DaemonMessage, LocalInput, RoleRequest, TileBatch, body_length,
+    length_prefix,
+};
+use hop_codec::{ChangedTile, Frame, Picture};
+use hop_proto::InputKind;
 use serde_json::Value;
 
 struct Machine {
@@ -256,4 +265,243 @@ fn the_cli_refuses_a_recipient_its_own_policy_does_not_allow() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("mac-mini"));
     let too_long = lonely.hop(&["wake", &"x".repeat(1001)]);
     assert!(!too_long.status.success());
+}
+
+struct FrameClient {
+    stream: UnixStream,
+}
+
+impl FrameClient {
+    fn connect(machine: &Machine, role: RoleRequest) -> (FrameClient, DaemonMessage) {
+        let stream = UnixStream::connect(machine.state().join("frames.sock")).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut client = FrameClient { stream };
+        client.send(&ClientMessage::Hello { version: 1, role });
+        let reply = client.receive();
+        (client, reply)
+    }
+
+    fn send(&mut self, message: &ClientMessage) {
+        let body = message.encode();
+        self.stream.write_all(&length_prefix(&body)).unwrap();
+        self.stream.write_all(&body).unwrap();
+    }
+
+    fn receive(&mut self) -> DaemonMessage {
+        let mut prefix = [0u8; 4];
+        self.stream.read_exact(&mut prefix).unwrap();
+        let mut body = vec![0u8; body_length(prefix).unwrap()];
+        self.stream.read_exact(&mut body).unwrap();
+        DaemonMessage::decode(&body).unwrap()
+    }
+
+    fn next_batch(&mut self) -> TileBatch {
+        std::iter::repeat_with(|| self.receive())
+            .find_map(|message| match message {
+                DaemonMessage::Tiles(batch) => Some(batch),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn next_input(&mut self) -> LocalInput {
+        std::iter::repeat_with(|| self.receive())
+            .find_map(|message| match message {
+                DaemonMessage::Input(input) => Some(input),
+                _ => None,
+            })
+            .unwrap()
+    }
+}
+
+type Screen = HashMap<(u32, u32), Vec<u8>>;
+
+fn tiles_of(frame: &Frame) -> Screen {
+    applied(
+        Screen::new(),
+        &Picture::from_frame(frame).changed_since(None),
+    )
+}
+
+fn applied(screen: Screen, tiles: &[ChangedTile]) -> Screen {
+    screen
+        .into_iter()
+        .chain(
+            tiles
+                .iter()
+                .map(|tile| ((tile.rect.x, tile.rect.y), tile.bytes.to_vec())),
+        )
+        .collect()
+}
+
+fn watch_until(
+    viewer: &mut FrameClient,
+    screen: Screen,
+    done: impl Fn(&Screen, &TileBatch) -> bool,
+) -> (Screen, TileBatch) {
+    std::iter::repeat_with(|| viewer.next_batch())
+        .scan(screen, |screen, batch| {
+            *screen = applied(std::mem::take(screen), &batch.tiles);
+            Some((screen.clone(), batch))
+        })
+        .find(|(screen, batch)| done(screen, batch))
+        .unwrap()
+}
+
+const SCREEN_WIDTH: u32 = 300;
+const SCREEN_HEIGHT: u32 = 130;
+const STRIDE: u32 = SCREEN_WIDTH * 4 + 16;
+
+fn synthetic(seed: u32) -> Frame {
+    let pixels: Vec<u8> = (0..SCREEN_HEIGHT)
+        .flat_map(|y| (0..SCREEN_WIDTH).map(move |x| (x, y)))
+        .flat_map(|(x, y)| match (y / 20 + seed) % 2 {
+            0 => [40, 40, 40, 255],
+            _ => (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503) ^ seed).to_le_bytes(),
+        })
+        .collect();
+    Frame::new(SCREEN_WIDTH, SCREEN_HEIGHT, pixels).unwrap()
+}
+
+fn padded(frame: &Frame) -> Vec<u8> {
+    frame
+        .pixels()
+        .chunks(SCREEN_WIDTH as usize * 4)
+        .flat_map(|row| row.iter().copied().chain([0xEE; 16]))
+        .collect()
+}
+
+fn capture_message(frame: &Frame, seq: u64, echoes_marker: Option<u64>) -> ClientMessage {
+    ClientMessage::Frame(CapturedFrame {
+        seq,
+        age_micros: 250,
+        echoes_marker,
+        width: frame.width(),
+        height: frame.height(),
+        stride: STRIDE,
+        pixels: padded(frame),
+    })
+}
+
+fn with_square(frame: &Frame) -> Frame {
+    let pixels: Vec<u8> = frame
+        .pixels()
+        .chunks(4)
+        .enumerate()
+        .flat_map(|(index, pixel)| {
+            let (x, y) = (index as u32 % SCREEN_WIDTH, index as u32 / SCREEN_WIDTH);
+            match (10..30).contains(&x) && (10..30).contains(&y) {
+                true => vec![0, 0, 255, 255],
+                false => pixel.to_vec(),
+            }
+        })
+        .collect();
+    Frame::new(SCREEN_WIDTH, SCREEN_HEIGHT, pixels).unwrap()
+}
+
+fn metrics_of(machine: &Machine) -> String {
+    std::fs::read_to_string(machine.state().join("metrics.jsonl")).unwrap_or_default()
+}
+
+fn viewer_and_host(home_receives: &str) -> (Machine, Machine, Daemon, Daemon) {
+    let work = Machine::new("work-mac");
+    let home = Machine::new("mac-mini");
+    home.write_policy(&format!(
+        "machines:\n  work-mac: {}\nallow:\n  - with: [work-mac]\n    receive: [{home_receives}]\n    send: [input]\n",
+        work.key()
+    ));
+    let home_daemon = home.start(0);
+    work.write_policy(&format!(
+        "machines:\n  mac-mini: {}\nreach:\n  mac-mini: [\"{}\"]\nallow:\n  - with: [mac-mini]\n    send: [pixels, wakeup]\n    receive: [input]\n",
+        home.key(),
+        reach(home_daemon.port)
+    ));
+    let work_daemon = work.start(0);
+    assert!(
+        eventually(|| work.link_to("mac-mini").is_some()),
+        "link never came up"
+    );
+    (work, home, work_daemon, home_daemon)
+}
+
+#[test]
+fn a_captured_screen_reaches_the_viewer_bit_exact_and_input_comes_back() {
+    let (work, home, _work_daemon, _home_daemon) = viewer_and_host("pixels, wakeup");
+    let (mut viewer, welcome) = FrameClient::connect(
+        &home,
+        RoleRequest::Viewer {
+            peer: "work-mac".to_owned(),
+        },
+    );
+    assert!(matches!(welcome, DaemonMessage::Welcome { version: 1, .. }));
+    let (mut capture, welcome) = FrameClient::connect(&work, RoleRequest::Capture);
+    assert!(matches!(welcome, DaemonMessage::Welcome { .. }));
+
+    let first = synthetic(1);
+    capture.send(&capture_message(&first, 1, None));
+    let (screen, batch) = watch_until(&mut viewer, Screen::new(), |screen, _| {
+        *screen == tiles_of(&first)
+    });
+    assert_eq!(batch.seq, 1);
+    assert!(batch.full);
+    assert_eq!((batch.width, batch.height), (SCREEN_WIDTH, SCREEN_HEIGHT));
+
+    let key = InputKind::Key {
+        code: 0x41,
+        down: true,
+        modifiers: 0,
+    };
+    viewer.send(&ClientMessage::Input(LocalInput {
+        marker: Some(42),
+        kind: key,
+    }));
+    let injected = capture.next_input();
+    assert_eq!(injected.marker, Some(42));
+    assert_eq!(injected.kind, key);
+
+    let second = with_square(&first);
+    capture.send(&capture_message(&second, 2, Some(42)));
+    let (_, batch) = watch_until(&mut viewer, screen, |screen, batch| {
+        batch.echoes_marker == Some(42) && *screen == tiles_of(&second)
+    });
+    assert_eq!(batch.seq, 2);
+    assert!(!batch.full);
+    assert_eq!(batch.tiles.len(), 1);
+
+    assert!(eventually(|| metrics_of(&home).contains("input_echoed")));
+    assert!(metrics_of(&work).contains("input_delivered"));
+}
+
+#[test]
+fn a_pair_without_the_pixels_grant_never_opens_the_channel() {
+    let (work, home, _work_daemon, _home_daemon) = viewer_and_host("wakeup");
+    let link = work.link_to("mac-mini").unwrap();
+    assert_eq!(link["sends"], serde_json::json!(["wakeup"]));
+    assert_eq!(link["receives"], serde_json::json!(["input"]));
+
+    let (_, refused) = FrameClient::connect(
+        &home,
+        RoleRequest::Viewer {
+            peer: "work-mac".to_owned(),
+        },
+    );
+    assert!(matches!(refused, DaemonMessage::Refused { .. }));
+    let (_, refused) = FrameClient::connect(
+        &work,
+        RoleRequest::Viewer {
+            peer: "mac-mini".to_owned(),
+        },
+    );
+    assert!(matches!(refused, DaemonMessage::Refused { .. }));
+
+    let (mut capture, welcome) = FrameClient::connect(&work, RoleRequest::Capture);
+    assert!(matches!(welcome, DaemonMessage::Welcome { .. }));
+    capture.send(&capture_message(&synthetic(2), 30, None));
+    capture.send(&capture_message(&synthetic(3), 60, Some(7)));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!metrics_of(&work).contains("frame_sent"));
+    assert!(!metrics_of(&home).contains("frame_received"));
+    assert!(!metrics_of(&home).contains("protocol_violation"));
 }

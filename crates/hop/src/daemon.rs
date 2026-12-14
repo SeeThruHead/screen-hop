@@ -14,7 +14,7 @@ use crate::metrics::{Event, Metrics};
 use crate::notifier::Notifier;
 use crate::paths::Paths;
 use crate::session::{self, Route};
-use crate::{control, identity, inbox, outbox, peers};
+use crate::{control, frames, identity, inbox, outbox, peers};
 
 pub struct DaemonOptions {
     pub paths: Paths,
@@ -39,6 +39,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), HopError> {
     let bound = listener.local_addr()?.to_string();
     std::fs::write(paths.listening(), &bound)?;
     let control_listener = control::bind(&paths.socket())?;
+    let frames_listener = frames::bind(&paths.frames())?;
     let context = Context::new(ContextParts {
         me,
         policy,
@@ -51,6 +52,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), HopError> {
     let services = [
         accept_forever(context.clone(), listener).boxed(),
         control::serve_forever(context.clone(), control_listener).boxed(),
+        frames::serve_forever(context.clone(), frames_listener).boxed(),
         outbox::deliver_forever(context.clone()).boxed(),
         inbox::show_forever(context.clone()).boxed(),
     ];

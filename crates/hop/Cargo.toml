@@ -16,6 +16,7 @@ path = "src/bin/hopd.rs"
 base64.workspace = true
 clap.workspace = true
 futures.workspace = true
+hop-codec.workspace = true
 hop-policy.workspace = true
 hop-proto.workspace = true
 hop-store.workspace = true
@@ -25,9 +26,10 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-stream.workspace = true
+tokio-stream = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 
 [lints]

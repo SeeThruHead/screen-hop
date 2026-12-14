@@ -9,7 +9,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::context::{LinkHandle, Shared, WakeupSender};
+use crate::input::{InputInbox, InputSender};
 use crate::metrics::Event;
+use crate::pixels::{PixelInbox, PixelSender};
 use crate::{inbox, outbox};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -38,6 +40,8 @@ pub enum SessionEnd {
 struct Channels {
     wakeup_in: Option<inbox::WakeupInbox>,
     wakeup_acks: Option<outbox::WakeupAcks>,
+    pixels_in: Option<PixelInbox>,
+    input_in: Option<InputInbox>,
 }
 
 impl Channels {
@@ -50,6 +54,8 @@ impl Channels {
         Channels {
             wakeup_in: inbox::WakeupInbox::open(context, peer, agreed, outgoing),
             wakeup_acks: outbox::WakeupAcks::open(context, peer, agreed),
+            pixels_in: PixelInbox::open(context, peer, agreed),
+            input_in: InputInbox::open(context, peer, agreed),
         }
     }
 }
@@ -151,13 +157,19 @@ async fn serve(
     handshake_micros: u64,
 ) -> Result<(), SessionEnd> {
     let (outgoing, queue) = mpsc::channel::<Message>(256);
-    let background = Background::start(&context, session.outgoing, queue, &outgoing);
+    let writer = Writer {
+        wire: session.outgoing,
+        queue,
+        pixels: PixelSender::open(&context, &peer, agreed),
+    };
+    let background = Background::start(&context, writer, &outgoing);
     let link = LinkHandle {
         id: context.next_link_id(),
         kind: route.kind.clone(),
         address: route.address.clone(),
         agreed,
         wakeup: WakeupSender::open(agreed, &outgoing),
+        input: InputSender::open(agreed, &outgoing),
         since: UnixMillis::now(),
     };
     let channels = Channels::open(&context, &peer, agreed, &outgoing);
@@ -215,20 +227,36 @@ struct Background {
 }
 
 impl Background {
-    fn start(
-        context: &Shared,
-        wire: hop_proto::Outgoing,
-        queue: mpsc::Receiver<Message>,
-        outgoing: &mpsc::Sender<Message>,
-    ) -> Background {
-        let writer = tokio_stream::wrappers::ReceiverStream::new(queue)
-            .map(Ok)
-            .forward(wire)
-            .map(|_| ());
+    fn start(context: &Shared, writer: Writer, outgoing: &mpsc::Sender<Message>) -> Background {
         let pinger = ping_forever(context.clone(), outgoing.clone());
         Background {
-            _running: [writer.boxed(), pinger.boxed()].into_iter().collect(),
+            _running: [writer.write_forever().boxed(), pinger.boxed()]
+                .into_iter()
+                .collect(),
         }
+    }
+}
+
+struct Writer {
+    wire: hop_proto::Outgoing,
+    queue: mpsc::Receiver<Message>,
+    pixels: Option<PixelSender>,
+}
+
+impl Writer {
+    async fn write_forever(self) {
+        let queued = tokio_stream::wrappers::ReceiverStream::new(self.queue);
+        let screen = match self.pixels {
+            Some(pixels) => pixels.frames().boxed(),
+            None => futures::stream::pending().boxed(),
+        };
+        let queued_first = |_: &mut ()| futures::stream::PollNext::Left;
+        let _ = futures::stream::select_with_strategy(queued, screen, queued_first)
+            .map(Ok::<_, hop_proto::ProtoError>)
+            .try_fold(self.wire, |mut wire, message| async move {
+                wire.send(message).await.map(|()| wire)
+            })
+            .await;
     }
 }
 
@@ -257,9 +285,7 @@ async fn read_until_end(
 ) -> Result<(), SessionEnd> {
     let outcome = incoming
         .map_err(SessionEnd::Proto)
-        .try_for_each(|message| {
-            futures::future::ready(dispatch(context, peer, channels, outgoing, message))
-        })
+        .try_for_each(|message| dispatch(context, peer, channels, outgoing, message))
         .await;
     match outcome {
         Err(SessionEnd::Closed) | Ok(()) => Ok(()),
@@ -274,7 +300,7 @@ async fn read_until_end(
     }
 }
 
-fn dispatch(
+async fn dispatch(
     context: &Shared,
     peer: &MachineName,
     channels: &Channels,
@@ -308,8 +334,21 @@ fn dispatch(
             .as_ref()
             .ok_or_else(|| not_agreed(Channel::Wakeup))
             .map(|acks| acks.acked(ack)),
-        (_, Message::PixelFrame(_)) => Err(not_agreed(Channel::Pixels)),
-        (_, Message::InputEvent(_)) => Err(not_agreed(Channel::Input)),
+        (_, Message::PixelFrame(frame)) => channels
+            .pixels_in
+            .as_ref()
+            .ok_or_else(|| not_agreed(Channel::Pixels))?
+            .receive(frame)
+            .map_err(|error| SessionEnd::Violation(format!("undecodable frame: {error}"))),
+        (_, Message::InputEvent(event)) => {
+            channels
+                .input_in
+                .as_ref()
+                .ok_or_else(|| not_agreed(Channel::Input))?
+                .receive(event)
+                .await;
+            Ok(())
+        }
         (_, Message::Hello(_)) => Err(SessionEnd::Violation("Hello sent twice".to_owned())),
         (_, other) => Err(SessionEnd::Violation(format!("unexpected {other:?}"))),
     }
