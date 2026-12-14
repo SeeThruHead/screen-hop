@@ -129,6 +129,14 @@ pub enum Event {
         marker: u64,
         input_to_frame_micros: u64,
     },
+    ViewShown {
+        peer: String,
+        open_to_picture_micros: u64,
+    },
+    BackDone {
+        back_micros: u64,
+        returned: bool,
+    },
 }
 
 #[derive(Serialize)]

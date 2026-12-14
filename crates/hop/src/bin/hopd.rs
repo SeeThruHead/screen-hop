@@ -11,6 +11,7 @@ use hop_transport::BEACON_PORT;
 #[derive(Clone, Copy, ValueEnum)]
 enum NotifierKind {
     Desktop,
+    App,
     Silent,
 }
 
@@ -44,6 +45,7 @@ async fn main() -> std::process::ExitCode {
             on_click: options.on_click,
         },
         NotifierKind::Silent => Notifier::Silent,
+        NotifierKind::App => Notifier::App,
     };
     let daemon = DaemonOptions {
         paths: Paths::resolve(options.config_dir, options.state_dir),

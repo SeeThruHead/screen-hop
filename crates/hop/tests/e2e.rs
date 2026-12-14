@@ -17,6 +17,7 @@ use serde_json::Value;
 
 struct Machine {
     home: tempfile::TempDir,
+    notifier: &'static str,
 }
 
 struct Daemon {
@@ -35,6 +36,7 @@ impl Machine {
     fn new(name: &str) -> Machine {
         let machine = Machine {
             home: tempfile::tempdir().unwrap(),
+            notifier: "silent",
         };
         let init = machine.hop(&["init", "--name", name]);
         assert!(
@@ -43,6 +45,21 @@ impl Machine {
             String::from_utf8_lossy(&init.stderr)
         );
         machine
+    }
+
+    fn notified_by_app(self) -> Machine {
+        Machine {
+            notifier: "app",
+            ..self
+        }
+    }
+
+    fn ask(&self, request: Value) -> Value {
+        let mut stream = UnixStream::connect(self.state().join("hopd.sock")).unwrap();
+        stream.write_all(format!("{request}\n").as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        serde_json::from_str(answer.trim()).unwrap()
     }
 
     fn config(&self) -> PathBuf {
@@ -104,7 +121,7 @@ impl Machine {
             .arg("--listen")
             .arg(format!("127.0.0.1:{port}"))
             .arg("--notifier")
-            .arg("silent")
+            .arg(self.notifier)
             .arg("--beacon-port")
             .arg(beacon_port.to_string())
             .args(beacon_targets)
@@ -563,4 +580,56 @@ fn beacons_from_machines_outside_the_policy_are_ignored() {
     std::thread::sleep(Duration::from_secs(5));
     assert!(!metrics_of(&mini).contains("peer_discovered"));
     assert!(mini.link_to("stranger").is_none());
+}
+
+#[test]
+fn the_mac_app_takes_each_wakeup_once_and_reports_the_click_and_the_view() {
+    let work = Machine::new("work-mac");
+    let home = Machine::new("mac-mini").notified_by_app();
+    home.write_policy(&format!(
+        "machines:\n  work-mac: {}\nallow:\n  - with: [work-mac]\n    receive: [pixels, wakeup]\n    send: [input]\n",
+        work.key()
+    ));
+    let home_daemon = home.start(0);
+    work.write_policy(&format!(
+        "machines:\n  mac-mini: {}\nreach:\n  mac-mini: [\"{}\"]\nallow:\n  - with: [mac-mini]\n    send: [pixels, wakeup]\n    receive: [input]\n",
+        home.key(),
+        reach(home_daemon.port)
+    ));
+    let _work_daemon = work.start(0);
+    assert!(work.wake("mac-mini", "CAPTCHA waiting").status.success());
+    assert!(eventually(|| home.inbox().len() == 1));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(home.inbox()[0]["shown"], false, "hopd showed it itself");
+
+    let taken = home.ask(serde_json::json!({"request": "take_wakeups"}));
+    let wakeups = taken["wakeups"].as_array().unwrap().clone();
+    assert_eq!(wakeups.len(), 1);
+    assert_eq!(wakeups[0]["from"], "work-mac");
+    assert_eq!(wakeups[0]["text"], "CAPTCHA waiting");
+    let again = home.ask(serde_json::json!({"request": "take_wakeups"}));
+    assert_eq!(again["wakeups"], serde_json::json!([]));
+
+    let id = wakeups[0]["id"].as_str().unwrap();
+    let click = home.ask(serde_json::json!({"request": "clicked", "from": "work-mac", "id": id}));
+    assert_eq!(
+        click,
+        serde_json::json!({"answer": "recorded", "known": true})
+    );
+    let stranger =
+        home.ask(serde_json::json!({"request": "clicked", "from": "work-mac", "id": "00"}));
+    assert_eq!(stranger["known"], false);
+    home.ask(serde_json::json!({"request": "view_shown", "peer": "work-mac", "open_to_picture_micros": 1200}));
+    home.ask(serde_json::json!({"request": "back_done", "back_micros": 800, "returned": true}));
+
+    assert_eq!(home.inbox()[0]["clicked"], true);
+    let metrics = metrics_of(&home);
+    ["wake_shown", "wake_clicked", "view_shown", "back_done"]
+        .iter()
+        .for_each(|event| {
+            assert!(
+                metrics.contains(&format!("\"event\":\"{event}\"")),
+                "{event} missing"
+            )
+        });
 }

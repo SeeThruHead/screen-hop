@@ -11,12 +11,17 @@ const VIEW_ACTION: &str = "view";
 pub enum Notifier {
     Silent,
     Desktop { on_click: Option<String> },
+    App,
 }
 
 impl Notifier {
+    pub fn delegates_to_app(&self) -> bool {
+        matches!(self, Notifier::App)
+    }
+
     pub fn show(&self, context: Shared, entry: &InboxEntry, shown_at: UnixMillis) {
         match self {
-            Notifier::Silent => {}
+            Notifier::Silent | Notifier::App => {}
             Notifier::Desktop { on_click } => {
                 tokio::spawn(desktop(context, entry.clone(), shown_at, on_click.clone()));
             }

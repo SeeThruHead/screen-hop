@@ -4,7 +4,7 @@ use futures::StreamExt;
 use hop_policy::{Agreed, Channel, MachineName};
 use hop_proto::{Message, WakeOutcome, WakeupAck};
 use hop_store::{InboxEntry, Received};
-use hop_wakeup::{UnixMillis, Wakeup};
+use hop_wakeup::{UnixMillis, WakeId, Wakeup};
 use tokio::sync::mpsc;
 
 use crate::context::Shared;
@@ -77,22 +77,49 @@ pub async fn show_forever(context: Shared) {
 }
 
 fn show_unshown(context: &Shared) {
+    if context.notifier.delegates_to_app() {
+        return;
+    }
+    unshown(context)
+        .into_iter()
+        .for_each(|entry| show(context, &entry));
+}
+
+fn unshown(context: &Shared) -> Vec<InboxEntry> {
     context
         .with_store(|store| store.unshown())
         .unwrap_or_default()
-        .into_iter()
-        .for_each(|entry| show(context, entry));
 }
 
-fn show(context: &Shared, entry: InboxEntry) {
+pub fn hand_to_app(context: &Shared) -> Vec<InboxEntry> {
+    let entries = unshown(context);
+    entries.iter().for_each(|entry| show(context, entry));
+    entries
+}
+
+fn show(context: &Shared, entry: &InboxEntry) {
     let now = UnixMillis::now();
-    context.notifier.show(context.clone(), &entry, now);
+    context.notifier.show(context.clone(), entry, now);
     let _ = context.with_store(|store| store.mark_shown(entry.wakeup.id, &entry.sender, now));
     context.metrics.emit(Event::WakeShown {
         peer: entry.sender.to_string(),
         id: entry.wakeup.id.to_string(),
         receive_to_show_millis: now.0.saturating_sub(entry.received_at.0),
     });
+}
+
+pub fn clicked_in_app(context: &Shared, sender: &MachineName, id: WakeId) -> bool {
+    let entry = context
+        .with_store(|store| store.inbox())
+        .unwrap_or_default()
+        .into_iter()
+        .find(|entry| entry.wakeup.id == id && &entry.sender == sender);
+    let Some(entry) = entry else {
+        return false;
+    };
+    let shown_at = entry.shown_at.unwrap_or(entry.received_at);
+    clicked(context, &entry, shown_at);
+    true
 }
 
 pub fn clicked(context: &Shared, entry: &InboxEntry, shown_at: UnixMillis) {

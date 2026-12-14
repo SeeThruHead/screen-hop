@@ -1,19 +1,42 @@
 use std::path::Path;
 
 use futures::StreamExt;
-use hop_policy::ChannelSet;
+use hop_policy::{ChannelSet, MachineName};
+use hop_wakeup::WakeId;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::context::Shared;
 use crate::error::HopError;
+use crate::inbox;
+use crate::metrics::Event;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case")]
 pub enum Request {
     Status,
     Poke,
+    TakeWakeups,
+    Clicked {
+        from: String,
+        id: String,
+    },
+    ViewShown {
+        peer: String,
+        open_to_picture_micros: u64,
+    },
+    BackDone {
+        back_micros: u64,
+        returned: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WakeupForApp {
+    pub from: String,
+    pub id: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +62,8 @@ pub struct DaemonStatus {
 pub enum Answer {
     Status(DaemonStatus),
     Poked,
+    Wakeups { wakeups: Vec<WakeupForApp> },
+    Recorded { known: bool },
 }
 
 pub fn status(context: &Shared) -> DaemonStatus {
@@ -87,17 +112,61 @@ async fn answer(context: Shared, stream: UnixStream) {
         .ok()
         .flatten();
     let request = line.and_then(|line| serde_json::from_str::<Request>(&line).ok());
-    let reply = match request {
-        Some(Request::Status) => Some(Answer::Status(status(&context))),
-        Some(Request::Poke) => {
-            context.outbox_due.notify_one();
-            Some(Answer::Poked)
-        }
-        None => None,
-    };
+    let reply = request.map(|request| reply_to(&context, request));
     if let Some(text) = reply.and_then(|reply| serde_json::to_string(&reply).ok()) {
         let _ = writer.write_all(format!("{text}\n").as_bytes()).await;
     }
+}
+
+fn reply_to(context: &Shared, request: Request) -> Answer {
+    match request {
+        Request::Status => Answer::Status(status(context)),
+        Request::Poke => {
+            context.outbox_due.notify_one();
+            Answer::Poked
+        }
+        Request::TakeWakeups => Answer::Wakeups {
+            wakeups: inbox::hand_to_app(context)
+                .into_iter()
+                .map(|entry| WakeupForApp {
+                    from: entry.sender.to_string(),
+                    id: entry.wakeup.id.to_string(),
+                    text: entry.wakeup.text.as_str().to_owned(),
+                })
+                .collect(),
+        },
+        Request::Clicked { from, id } => Answer::Recorded {
+            known: click_known(context, &from, &id),
+        },
+        Request::ViewShown {
+            peer,
+            open_to_picture_micros,
+        } => {
+            context.metrics.emit(Event::ViewShown {
+                peer,
+                open_to_picture_micros,
+            });
+            Answer::Recorded { known: true }
+        }
+        Request::BackDone {
+            back_micros,
+            returned,
+        } => {
+            context.metrics.emit(Event::BackDone {
+                back_micros,
+                returned,
+            });
+            Answer::Recorded { known: true }
+        }
+    }
+}
+
+fn click_known(context: &Shared, from: &str, id: &str) -> bool {
+    let sender = MachineName::parse(from).ok();
+    let id = WakeId::parse(id);
+    sender
+        .zip(id)
+        .is_some_and(|(sender, id)| inbox::clicked_in_app(context, &sender, id))
 }
 
 pub async fn ask(path: &Path, request: &Request) -> Result<Answer, HopError> {
