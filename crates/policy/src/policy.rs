@@ -29,6 +29,10 @@ impl Grant {
         receive: ChannelSet::EMPTY,
     };
 
+    pub fn is_nothing(self) -> bool {
+        self == Grant::NONE
+    }
+
     pub fn combine(self, other: Grant) -> Grant {
         Grant {
             send: self.send.union(other.send),

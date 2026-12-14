@@ -142,12 +142,16 @@ impl Store {
         id: WakeId,
         recipient: &MachineName,
         now: UnixMillis,
-    ) -> Result<(), StoreError> {
-        self.connection.execute(
-            "UPDATE outbox SET delivered_at = ?3 WHERE id = ?1 AND recipient = ?2 AND delivered_at IS NULL",
-            params![id.to_string(), recipient.as_str(), millis(now)],
-        )?;
-        Ok(())
+    ) -> Result<Option<UnixMillis>, StoreError> {
+        let created_at: Option<i64> = self
+            .connection
+            .query_row(
+                "UPDATE outbox SET delivered_at = ?3 WHERE id = ?1 AND recipient = ?2 AND delivered_at IS NULL RETURNING created_at",
+                params![id.to_string(), recipient.as_str(), millis(now)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(created_at.map(from_millis))
     }
 
     pub fn defer(

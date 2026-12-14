@@ -41,17 +41,10 @@ impl WakeupAcks {
     }
 
     fn delivered(&self, ack: WakeupAck, now: UnixMillis) {
-        let created_at = self
-            .context
-            .with_store(|store| store.undelivered())
-            .unwrap_or_default()
-            .into_iter()
-            .find(|pending| pending.wakeup.id == ack.id && pending.recipient == self.peer)
-            .map(|pending| pending.wakeup.created_at);
-        let marked = self
+        let enqueued_at_if_first_ack = self
             .context
             .with_store(|store| store.mark_delivered(ack.id, &self.peer, now));
-        if let (Ok(()), Some(created_at)) = (marked, created_at) {
+        if let Ok(Some(created_at)) = enqueued_at_if_first_ack {
             self.context.metrics.emit(Event::WakeAcked {
                 peer: self.peer.to_string(),
                 id: ack.id.to_string(),

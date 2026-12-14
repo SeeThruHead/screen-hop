@@ -31,9 +31,14 @@ fn a_queued_wakeup_survives_reopening_until_it_is_delivered() {
     let due = reopened.due(now).unwrap();
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].wakeup, wakeup);
-    reopened
-        .mark_delivered(wakeup.id, &name("mac-mini"), now)
+    let first = reopened
+        .mark_delivered(wakeup.id, &name("mac-mini"), UnixMillis(2_000))
         .unwrap();
+    let again = reopened
+        .mark_delivered(wakeup.id, &name("mac-mini"), UnixMillis(3_000))
+        .unwrap();
+    assert_eq!(first, Some(now));
+    assert_eq!(again, None);
     assert!(reopened.due(UnixMillis(99_999)).unwrap().is_empty());
 }
 

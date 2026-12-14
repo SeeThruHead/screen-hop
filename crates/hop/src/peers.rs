@@ -28,10 +28,7 @@ pub fn wanted(context: &Shared) -> Vec<MachineName> {
         .machines()
         .map(|(name, _)| name.clone())
         .filter(|name| !context.policy.reach_of(name).is_empty())
-        .filter(|name| {
-            let grant = context.policy.grant_for(name);
-            !(grant.send.is_empty() && grant.receive.is_empty())
-        })
+        .filter(|name| !context.policy.grant_for(name).is_nothing())
         .collect()
 }
 
