@@ -4,7 +4,8 @@ use futures::{SinkExt, StreamExt};
 use hop_policy::{Channel, ChannelSet, MachineName, Offer};
 use hop_proto::{
     Flow, Hello, Identity, InputEvent, InputKind, Message, MonoMicros, PROTOCOL_VERSION,
-    PixelFrame, Role, Tile, TileEncoding, ViewerWatching, decode, encode, secure,
+    PixelFrame, Presence, Role, Steer, SteerAction, SteerDone, SteerOutcome, Tile, TileEncoding,
+    ViewerWatching, decode, encode, secure,
 };
 use hop_wakeup::{UnixMillis, WakeId, WakeText, Wakeup};
 use proptest::prelude::*;
@@ -216,4 +217,84 @@ fn wire_bytes_of_viewer_watching_never_change() {
         Flow::Reply(Channel::Pixels),
         "only the side receiving pixels may say it watches"
     );
+}
+
+#[test]
+fn wire_bytes_of_presence_and_steering_never_change() {
+    let presence = Message::Presence(Presence {
+        last_input_age_micros: Some(1500),
+    });
+    let to = Message::Steer(Steer {
+        id: 7,
+        action: SteerAction::To {
+            machine: MachineName::parse("sthdev").unwrap(),
+        },
+    });
+    let back = Message::Steer(Steer {
+        id: 7,
+        action: SteerAction::Back,
+    });
+    let shown = Message::SteerDone(SteerDone {
+        id: 7,
+        outcome: SteerOutcome::Shown,
+    });
+    let refused = Message::SteerDone(SteerDone {
+        id: 7,
+        outcome: SteerOutcome::Refused {
+            reason: "no".to_owned(),
+        },
+    });
+    let cases: Vec<(Message, Vec<u8>)> = vec![
+        (presence, vec![9, 1, 220, 11]),
+        (
+            Message::Presence(Presence {
+                last_input_age_micros: None,
+            }),
+            vec![9, 0],
+        ),
+        (to, [vec![10, 7, 0, 6], b"sthdev".to_vec()].concat()),
+        (back, vec![10, 7, 1]),
+        (shown, vec![11, 7, 0]),
+        (refused, vec![11, 7, 3, 2, b'n', b'o']),
+    ];
+    cases.into_iter().for_each(|(message, golden)| {
+        assert_eq!(encode(&message).unwrap(), golden, "{message:?}");
+        assert_eq!(decode(&golden).unwrap(), message);
+    });
+}
+
+#[test]
+fn steering_flows_only_on_the_steer_channel() {
+    let steer = Message::Steer(Steer {
+        id: 1,
+        action: SteerAction::Back,
+    });
+    let presence = Message::Presence(Presence {
+        last_input_age_micros: None,
+    });
+    let done = Message::SteerDone(SteerDone {
+        id: 1,
+        outcome: SteerOutcome::WentBack,
+    });
+    assert_eq!(steer.flow(), Flow::Forward(Channel::Steer));
+    assert_eq!(
+        presence.flow(),
+        Flow::Reply(Channel::Steer),
+        "a machine tells its input time only to machines that may steer it"
+    );
+    assert_eq!(done.flow(), Flow::Reply(Channel::Steer));
+}
+
+#[test]
+fn an_offer_without_steer_encodes_as_it_always_did() {
+    let offer = Offer {
+        send: [Channel::Pixels, Channel::Wakeup].into_iter().collect(),
+        receive: [Channel::Input].into_iter().collect(),
+    };
+    let with_steer = Offer {
+        send: [Channel::Steer].into_iter().collect(),
+        receive: ChannelSet::EMPTY,
+    };
+    assert_eq!(postcard::to_stdvec(&offer).unwrap(), vec![2, 0, 4, 1, 1]);
+    assert_eq!(postcard::to_stdvec(&with_steer).unwrap(), vec![1, 5, 0]);
 }

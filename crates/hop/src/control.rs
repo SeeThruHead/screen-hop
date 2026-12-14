@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use hop_policy::{ChannelSet, MachineName};
@@ -7,10 +8,17 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
+use crate::app_steer::{AppOutcome, SteerForApp};
 use crate::context::Shared;
 use crate::error::HopError;
 use crate::inbox;
 use crate::metrics::Event;
+use crate::seat::{self, SeatReport};
+use crate::steer::{self, Hop, HopOutcome, HopReport};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+pub const HOP_ANSWER_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case")]
@@ -40,6 +48,26 @@ pub enum Request {
         peer: String,
         marker: u64,
         input_to_paint_micros: u64,
+    },
+    HopTo {
+        machine: String,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    HopBack {
+        #[serde(default)]
+        dry_run: bool,
+    },
+    Seat,
+    LocalInput {
+        idle_micros: u64,
+    },
+    TakeSteer,
+    Steered {
+        id: u64,
+        outcome: AppOutcome,
+        #[serde(default)]
+        detail: Option<String>,
     },
 }
 
@@ -75,6 +103,9 @@ pub enum Answer {
     Poked,
     Wakeups { wakeups: Vec<WakeupForApp> },
     Recorded { known: bool },
+    Hopped(HopReport),
+    Seat(SeatReport),
+    Steer { steer: Option<SteerForApp> },
 }
 
 pub fn status(context: &Shared) -> DaemonStatus {
@@ -123,14 +154,48 @@ async fn answer(context: Shared, stream: UnixStream) {
         .ok()
         .flatten();
     let request = line.and_then(|line| serde_json::from_str::<Request>(&line).ok());
-    let reply = request.map(|request| reply_to(&context, request));
+    let reply = match request {
+        Some(request) => Some(reply_to(&context, request).await),
+        None => None,
+    };
     if let Some(text) = reply.and_then(|reply| serde_json::to_string(&reply).ok()) {
         let _ = writer.write_all(format!("{text}\n").as_bytes()).await;
     }
 }
 
-fn reply_to(context: &Shared, request: Request) -> Answer {
+async fn reply_to(context: &Shared, request: Request) -> Answer {
     match request {
+        Request::HopTo { machine, dry_run } => Answer::Hopped(match MachineName::parse(&machine) {
+            Ok(machine) => steer::hop(context, Hop::To(machine), dry_run).await,
+            Err(error) => HopReport {
+                outcome: HopOutcome::Refused,
+                seat: None,
+                machine: Some(machine),
+                message: error.to_string(),
+                micros: 0,
+            },
+        }),
+        Request::HopBack { dry_run } => {
+            Answer::Hopped(steer::hop(context, Hop::Back, dry_run).await)
+        }
+        Request::TakeSteer => Answer::Steer {
+            steer: context.app.take().await,
+        },
+        Request::Seat => Answer::Seat(seat::report(context)),
+        Request::LocalInput { idle_micros } => {
+            let input_at = Instant::now().checked_sub(Duration::from_micros(idle_micros));
+            input_at
+                .into_iter()
+                .for_each(|input_at| seat::observed_local_input(context, input_at));
+            Answer::Recorded { known: true }
+        }
+        Request::Steered {
+            id,
+            outcome,
+            detail,
+        } => Answer::Recorded {
+            known: context.app.answered(id, outcome, detail),
+        },
         Request::Status => Answer::Status(status(context)),
         Request::Poke => {
             context.outbox_due.notify_one();
@@ -207,19 +272,62 @@ fn click_known(context: &Shared, from: &str, id: &str) -> bool {
 }
 
 pub async fn ask(path: &Path, request: &Request) -> Result<Answer, HopError> {
-    let stream = tokio::time::timeout(std::time::Duration::from_secs(5), UnixStream::connect(path))
+    ask_waiting(path, request, ANSWER_TIMEOUT).await
+}
+
+pub async fn ask_waiting(
+    path: &Path,
+    request: &Request,
+    answer_within: Duration,
+) -> Result<Answer, HopError> {
+    let stream = tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(path))
         .await
         .map_err(|_| HopError::DaemonDown(path.to_path_buf()))?
         .map_err(|_| HopError::DaemonDown(path.to_path_buf()))?;
     let (reader, mut writer) = stream.into_split();
     let text = serde_json::to_string(request).map_err(|e| HopError::BadAnswer(e.to_string()))?;
     writer.write_all(format!("{text}\n").as_bytes()).await?;
-    let line = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        BufReader::new(reader).lines().next_line(),
-    )
-    .await
-    .map_err(|_| HopError::BadAnswer("no answer in 5 s".to_owned()))??
-    .ok_or_else(|| HopError::BadAnswer("empty answer".to_owned()))?;
+    let line = tokio::time::timeout(answer_within, BufReader::new(reader).lines().next_line())
+        .await
+        .map_err(|_| HopError::BadAnswer(format!("no answer in {} s", answer_within.as_secs())))??
+        .ok_or_else(|| HopError::BadAnswer("empty answer".to_owned()))?;
     serde_json::from_str(&line).map_err(|e| HopError::BadAnswer(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn steer_lines_match_what_the_mac_app_sends_and_reads() {
+        let steered: Request = serde_json::from_str(
+            r#"{"id":7,"outcome":"nothing_to_go_back_to","request":"steered"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            steered,
+            Request::Steered {
+                id: 7,
+                outcome: AppOutcome::NothingToGoBackTo,
+                detail: None
+            }
+        ));
+        let answer = Answer::Steer {
+            steer: Some(SteerForApp {
+                id: 3,
+                action: "to".to_owned(),
+                machine: Some("sthdev".to_owned()),
+            }),
+        };
+        assert_eq!(
+            serde_json::to_string(&answer).unwrap(),
+            r#"{"answer":"steer","steer":{"id":3,"action":"to","machine":"sthdev"}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Answer::Steer { steer: None }).unwrap(),
+            r#"{"answer":"steer","steer":null}"#
+        );
+    }
 }

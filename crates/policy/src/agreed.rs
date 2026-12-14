@@ -48,6 +48,10 @@ impl Agreed {
         self.inbound.contains(channel)
     }
 
+    pub fn lets_this_side_view_and_drive(self) -> bool {
+        self.may_receive(Channel::Pixels) && self.may_send(Channel::Input)
+    }
+
     pub fn is_nothing(self) -> bool {
         self.outbound.is_empty() && self.inbound.is_empty()
     }

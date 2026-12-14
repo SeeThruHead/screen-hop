@@ -8,15 +8,17 @@ pub enum Channel {
     Clipboard,
     Files,
     Wakeup,
+    Steer,
 }
 
 impl Channel {
-    pub const ALL: [Channel; 5] = [
+    pub const ALL: [Channel; 6] = [
         Channel::Pixels,
         Channel::Input,
         Channel::Clipboard,
         Channel::Files,
         Channel::Wakeup,
+        Channel::Steer,
     ];
 
     const fn bit(self) -> u8 {
@@ -26,6 +28,7 @@ impl Channel {
             Channel::Clipboard => 1 << 2,
             Channel::Files => 1 << 3,
             Channel::Wakeup => 1 << 4,
+            Channel::Steer => 1 << 5,
         }
     }
 
@@ -36,6 +39,7 @@ impl Channel {
             Channel::Clipboard => "clipboard",
             Channel::Files => "files",
             Channel::Wakeup => "wakeup",
+            Channel::Steer => "steer",
         }
     }
 }

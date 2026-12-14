@@ -49,6 +49,9 @@ impl InputInbox {
             Some(capture) => capture.sender.send(local).await.is_ok(),
             None => false,
         };
+        if delivered {
+            crate::seat::injected_local_input(&self.context);
+        }
         let peer = self.peer.to_string();
         let outcome = match delivered {
             true => Event::InputDelivered {

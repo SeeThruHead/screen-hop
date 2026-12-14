@@ -5,16 +5,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hop_policy::{Agreed, MachineName, Policy};
-use hop_proto::{Message, MonoMicros};
+use hop_proto::{Message, MonoMicros, SteerOutcome};
 use hop_store::{Store, StoreError};
 use hop_wakeup::{UnixMillis, Wakeup};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
+use crate::app_steer::AppSteers;
 use crate::identity::Me;
 use crate::input::{CaptureInput, InputSender};
 use crate::metrics::Metrics;
 use crate::notifier::Notifier;
 use crate::pixels::{Captured, Shown};
+use crate::presence::LocalPresence;
+use crate::steer::{SteerSender, ViewerBackend};
 
 #[derive(Clone)]
 pub struct WakeupSender(mpsc::Sender<Message>);
@@ -39,6 +42,7 @@ pub struct LinkHandle {
     pub agreed: Agreed,
     pub wakeup: Option<WakeupSender>,
     pub input: Option<InputSender>,
+    pub steer: Option<SteerSender>,
     pub since: UnixMillis,
 }
 
@@ -63,7 +67,19 @@ pub struct Context {
     pub watched_links: watch::Sender<BTreeSet<u64>>,
     pub input_markers: Mutex<HashMap<u64, MonoMicros>>,
     pub discovered: Mutex<HashMap<MachineName, HashMap<SocketAddr, Instant>>>,
+    pub presence: watch::Sender<LocalPresence>,
+    pub peer_presence: Mutex<HashMap<MachineName, PeerPresence>>,
+    pub steers_asked: Mutex<HashMap<(MachineName, u64), oneshot::Sender<SteerOutcome>>>,
+    pub viewer: ViewerBackend,
+    pub app: AppSteers,
     next_id: AtomicU64,
+    next_steer: AtomicU64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PeerPresence {
+    pub link_id: u64,
+    pub last_input: Option<Instant>,
 }
 
 pub type Shared = Arc<Context>;
@@ -92,12 +108,67 @@ impl Context {
             watched_links: watch::Sender::new(BTreeSet::new()),
             input_markers: Mutex::new(HashMap::new()),
             discovered: Mutex::new(HashMap::new()),
+            presence: watch::Sender::new(LocalPresence::default()),
+            peer_presence: Mutex::new(HashMap::new()),
+            steers_asked: Mutex::new(HashMap::new()),
+            viewer: parts.viewer,
+            app: AppSteers::default(),
             next_id: AtomicU64::new(1),
+            next_steer: AtomicU64::new(1),
         })
     }
 
     pub fn next_link_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn next_steer_id(&self) -> u64 {
+        self.next_steer.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn steer_asked(&self, seat: &MachineName, id: u64, answer: oneshot::Sender<SteerOutcome>) {
+        locked(&self.steers_asked).insert((seat.clone(), id), answer);
+    }
+
+    pub fn steer_forgotten(&self, seat: &MachineName, id: u64) {
+        locked(&self.steers_asked).remove(&(seat.clone(), id));
+    }
+
+    pub fn steer_answered(&self, seat: &MachineName, id: u64, outcome: SteerOutcome) {
+        let answer = locked(&self.steers_asked).remove(&(seat.clone(), id));
+        let _ = answer.map(|answer| answer.send(outcome));
+    }
+
+    pub fn peer_presence_heard(
+        &self,
+        peer: &MachineName,
+        link_id: u64,
+        last_input: Option<Instant>,
+    ) {
+        locked(&self.peer_presence).insert(
+            peer.clone(),
+            PeerPresence {
+                link_id,
+                last_input,
+            },
+        );
+    }
+
+    pub fn peer_presence_snapshot(&self) -> Vec<(MachineName, Option<Instant>)> {
+        locked(&self.peer_presence)
+            .iter()
+            .map(|(peer, presence)| (peer.clone(), presence.last_input))
+            .collect()
+    }
+
+    fn forget_presence_of_link(&self, peer: &MachineName, link_id: u64) {
+        let mut presence = locked(&self.peer_presence);
+        if presence
+            .get(peer)
+            .is_some_and(|heard| heard.link_id == link_id)
+        {
+            presence.remove(peer);
+        }
     }
 
     pub fn with_store<T>(
@@ -121,6 +192,7 @@ impl Context {
     }
 
     pub fn unregister(&self, peer: &MachineName, link_id: u64) {
+        self.forget_presence_of_link(peer, link_id);
         let removed = {
             let mut links = locked(&self.links);
             let current = links.get(peer).is_some_and(|link| link.id == link_id);
@@ -234,4 +306,5 @@ pub struct ContextParts {
     pub metrics: Metrics,
     pub notifier: Notifier,
     pub listen: String,
+    pub viewer: ViewerBackend,
 }

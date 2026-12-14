@@ -6,6 +6,7 @@ pub mod events;
 pub mod frames;
 pub mod host;
 pub mod hyprland;
+pub mod idle;
 pub mod keys;
 pub mod latest;
 pub mod launcher;

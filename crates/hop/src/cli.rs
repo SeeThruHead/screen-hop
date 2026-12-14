@@ -16,6 +16,8 @@ use crate::daemon::load_policy;
 use crate::error::HopError;
 use crate::identity;
 use crate::paths::Paths;
+use crate::seat::SeatReport;
+use crate::steer::{HopOutcome, HopReport};
 use crate::view::{self, ViewReason, ViewRequest};
 
 #[derive(Parser)]
@@ -59,6 +61,24 @@ enum Command {
         peer: String,
     },
     Bench(BenchArgs),
+    To {
+        machine: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    Back {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    Seat {
+        #[arg(long)]
+        json: bool,
+    },
+    Mcp,
 }
 
 #[derive(clap::Args)]
@@ -144,17 +164,94 @@ struct StatusInfo {
     inbox: usize,
 }
 
-pub async fn run(cli: Cli) -> Result<(), HopError> {
+pub async fn run(cli: Cli) -> Result<u8, HopError> {
     let paths = Paths::resolve(cli.config_dir, cli.state_dir);
+    let succeeded = |done: Result<(), HopError>| done.map(|()| 0);
     match cli.command {
-        Command::Init { name } => init(&paths, &name),
-        Command::Pair { json } => pair(&paths, json),
-        Command::Wake { to, text } => wake(&paths, &to, &text).await,
-        Command::Status { json } => status(&paths, json).await,
-        Command::Inbox { json } => inbox(&paths, json),
-        Command::View { peer } => view(&paths, &peer).await,
-        Command::Bench(args) => bench(&paths, &args).await,
+        Command::Init { name } => succeeded(init(&paths, &name)),
+        Command::Pair { json } => succeeded(pair(&paths, json)),
+        Command::Wake { to, text } => succeeded(wake(&paths, &to, &text).await),
+        Command::Status { json } => succeeded(status(&paths, json).await),
+        Command::Inbox { json } => succeeded(inbox(&paths, json)),
+        Command::View { peer } => succeeded(view(&paths, &peer).await),
+        Command::Bench(args) => succeeded(bench(&paths, &args).await),
+        Command::To {
+            machine,
+            json,
+            dry_run,
+        } => hop_to_or_back(&paths, &Request::HopTo { machine, dry_run }, json).await,
+        Command::Back { json, dry_run } => {
+            hop_to_or_back(&paths, &Request::HopBack { dry_run }, json).await
+        }
+        Command::Seat { json } => seat(&paths, json).await,
+        Command::Mcp => succeeded(crate::mcp::serve(&paths).await),
     }
+}
+
+pub async fn ask_hop(paths: &Paths, request: &Request) -> HopReport {
+    match control::ask_waiting(&paths.socket(), request, control::HOP_ANSWER_TIMEOUT).await {
+        Ok(Answer::Hopped(report)) => report,
+        Ok(_) => HopReport {
+            outcome: HopOutcome::Failed,
+            seat: None,
+            machine: None,
+            message: "hopd answered something other than a hop result".to_owned(),
+            micros: 0,
+        },
+        Err(error) => HopReport {
+            outcome: HopOutcome::Failed,
+            seat: None,
+            machine: None,
+            message: error.to_string(),
+            micros: 0,
+        },
+    }
+}
+
+async fn hop_to_or_back(paths: &Paths, request: &Request, json: bool) -> Result<u8, HopError> {
+    let report = ask_hop(paths, request).await;
+    match json {
+        true => println!("{}", serde_json::to_string(&report).unwrap_or_default()),
+        false => println!("{}", report.message),
+    }
+    Ok(report.outcome.exit_code())
+}
+
+pub async fn ask_seat(paths: &Paths) -> Result<SeatReport, HopError> {
+    match control::ask(&paths.socket(), &Request::Seat).await? {
+        Answer::Seat(report) => Ok(report),
+        _ => Err(HopError::BadAnswer(
+            "hopd answered something other than the seat".to_owned(),
+        )),
+    }
+}
+
+pub fn describe_seat(report: &SeatReport) -> String {
+    let seen = report
+        .machines
+        .iter()
+        .map(|machine| match machine.last_input_age_millis {
+            Some(age) => format!("{} {:.1} s ago", machine.machine, age as f64 / 1000.0),
+            None => format!("{} never", machine.machine),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    match &report.seat {
+        Some(seat) => format!("you are at {seat} (last real input: {seen})"),
+        None => format!("seat unknown: no machine has reported real input yet ({seen})"),
+    }
+}
+
+async fn seat(paths: &Paths, json: bool) -> Result<u8, HopError> {
+    let report = ask_seat(paths).await?;
+    match json {
+        true => println!("{}", to_json(&report)?),
+        false => println!("{}", describe_seat(&report)),
+    }
+    Ok(match report.seat {
+        Some(_) => 0,
+        None => 3,
+    })
 }
 
 fn init(paths: &Paths, name: &str) -> Result<(), HopError> {

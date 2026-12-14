@@ -154,7 +154,7 @@ fn bad_names_and_keys_are_refused() {
 }
 
 fn channel_set() -> impl Strategy<Value = ChannelSet> {
-    proptest::sample::subsequence(Channel::ALL.to_vec(), 0..=5)
+    proptest::sample::subsequence(Channel::ALL.to_vec(), 0..=Channel::ALL.len())
         .prop_map(|channels| channels.into_iter().collect())
 }
 
@@ -220,4 +220,51 @@ fn a_machine_asks_its_own_grant_before_showing_or_watching_a_screen() {
     assert!(work.sends_to_anyone(Channel::Pixels));
     assert!(!work.sends_to_anyone(Channel::Clipboard));
     assert!(!Policy::default().sends_to_anyone(Channel::Pixels));
+}
+
+#[test]
+fn steer_opens_only_where_both_home_policies_grant_it_and_never_to_the_work_mac() {
+    let home = |peer: &str, peer_key: &str| {
+        Policy::parse(&format!(
+            "machines:\n  {peer}: {peer_key}\n  work-mac: {WORK_MAC_KEY}\nallow:\n  - with: [{peer}]\n    channels: [pixels, input, wakeup, steer]\n  - with: [work-mac]\n    receive: [pixels, wakeup]\n    send: [input]\n"
+        ))
+        .unwrap()
+    };
+    let mac_mini = home("sthdev", STHDEV_KEY);
+    let sthdev = home("mac-mini", MAC_MINI_KEY);
+    let home_pair = Agreed::negotiate(
+        mac_mini.grant_for(&name("sthdev")),
+        Offer::from(sthdev.grant_for(&name("mac-mini"))),
+    );
+    assert!(home_pair.may_send(Channel::Steer));
+    assert!(home_pair.may_receive(Channel::Steer));
+    assert!(home_pair.lets_this_side_view_and_drive());
+    let widened_work_mac = Policy::parse(&format!(
+        "machines:\n  sthdev: {STHDEV_KEY}\nallow:\n  - with: [sthdev]\n    channels: [pixels, input, wakeup, steer]\n"
+    ))
+    .unwrap();
+    let work_to_sthdev = Agreed::negotiate(
+        widened_work_mac.grant_for(&name("sthdev")),
+        Offer::from(sthdev.grant_for(&name("work-mac"))),
+    );
+    assert!(!work_to_sthdev.may_send(Channel::Steer));
+    assert!(!work_to_sthdev.lets_this_side_view_and_drive());
+}
+
+#[test]
+fn viewing_and_driving_needs_pixels_in_and_input_out() {
+    let grant = |send: &[Channel], receive: &[Channel]| Grant {
+        send: set(send),
+        receive: set(receive),
+    };
+    let both = Agreed::negotiate(
+        grant(&[Channel::Input], &[Channel::Pixels]),
+        Offer::from(grant(&[Channel::Pixels], &[Channel::Input])),
+    );
+    let pixels_only = Agreed::negotiate(
+        grant(&[], &[Channel::Pixels]),
+        Offer::from(grant(&[Channel::Pixels], &[Channel::Input])),
+    );
+    assert!(both.lets_this_side_view_and_drive());
+    assert!(!pixels_only.lets_this_side_view_and_drive());
 }

@@ -19,6 +19,9 @@ pub enum Message {
     InputEvent(InputEvent),
     Bye,
     ViewerWatching(ViewerWatching),
+    Presence(Presence),
+    Steer(Steer),
+    SteerDone(SteerDone),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +40,8 @@ impl Message {
             Message::PixelFrame(_) => Flow::Forward(Channel::Pixels),
             Message::InputEvent(_) => Flow::Forward(Channel::Input),
             Message::ViewerWatching(_) => Flow::Reply(Channel::Pixels),
+            Message::Steer(_) => Flow::Forward(Channel::Steer),
+            Message::Presence(_) | Message::SteerDone(_) => Flow::Reply(Channel::Steer),
         }
     }
 }
@@ -117,6 +122,38 @@ pub enum InputKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewerWatching {
     pub watching: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Presence {
+    pub last_input_age_micros: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Steer {
+    pub id: u64,
+    pub action: SteerAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SteerAction {
+    To { machine: MachineName },
+    Back,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteerDone {
+    pub id: u64,
+    pub outcome: SteerOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SteerOutcome {
+    Shown,
+    WentBack,
+    NothingToGoBackTo,
+    Refused { reason: String },
+    Failed { reason: String },
 }
 
 pub fn encode(message: &Message) -> Result<Vec<u8>, postcard::Error> {

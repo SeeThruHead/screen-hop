@@ -122,6 +122,10 @@ impl Machine {
             .arg(format!("127.0.0.1:{port}"))
             .arg("--notifier")
             .arg(self.notifier)
+            .arg("--input-watch")
+            .arg("off")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .arg("--beacon-port")
             .arg(beacon_port.to_string())
             .args(beacon_targets)
@@ -705,4 +709,345 @@ fn the_mac_app_takes_each_wakeup_once_and_reports_the_click_and_the_view() {
                 "{event} missing"
             )
         });
+}
+
+struct FakeViewer {
+    heard: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+}
+
+impl FakeViewer {
+    fn listen(machine: &Machine) -> FakeViewer {
+        let listener =
+            std::os::unix::net::UnixListener::bind(machine.state().join("viewer.sock")).unwrap();
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = heard.clone();
+        std::thread::spawn(move || {
+            listener
+                .incoming()
+                .filter_map(Result::ok)
+                .for_each(|stream| {
+                    let mut line = String::new();
+                    std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line)
+                        .unwrap();
+                    let request: Value = serde_json::from_str(line.trim()).unwrap();
+                    let answer = match request.get("back") {
+                        Some(_) => serde_json::json!({"back": "went_back"}),
+                        None => serde_json::json!({"accepted": true}),
+                    };
+                    recorder.lock().unwrap().push(request);
+                    (&stream)
+                        .write_all(format!("{answer}\n").as_bytes())
+                        .unwrap();
+                })
+        });
+        FakeViewer { heard }
+    }
+
+    fn heard(&self) -> Vec<Value> {
+        self.heard.lock().unwrap().clone()
+    }
+}
+
+fn home_pair(mac_mini_grants: &str, sthdev_grants: &str) -> (Machine, Machine, Daemon, Daemon) {
+    let mac_mini = Machine::new("mac-mini");
+    let sthdev = Machine::new("sthdev");
+    mac_mini.write_policy(&format!(
+        "machines:\n  sthdev: {}\nallow:\n  - with: [sthdev]\n{mac_mini_grants}",
+        sthdev.key()
+    ));
+    let mac_mini_daemon = mac_mini.start(0);
+    sthdev.write_policy(&format!(
+        "machines:\n  mac-mini: {}\nreach:\n  mac-mini: [\"{}\"]\nallow:\n  - with: [mac-mini]\n{sthdev_grants}",
+        mac_mini.key(),
+        reach(mac_mini_daemon.port)
+    ));
+    let sthdev_daemon = sthdev.start(0);
+    assert!(
+        eventually(|| sthdev.link_to("mac-mini").is_some()),
+        "link never came up"
+    );
+    (mac_mini, sthdev, mac_mini_daemon, sthdev_daemon)
+}
+
+const EVERYTHING_AND_STEER: &str = "    channels: [pixels, input, wakeup, steer]\n";
+
+fn real_input(machine: &Machine, idle_micros: u64) {
+    let answer =
+        machine.ask(serde_json::json!({"request": "local_input", "idle_micros": idle_micros}));
+    assert_eq!(answer["known"], true);
+}
+
+fn hop_json(machine: &Machine, args: &[&str]) -> (i32, Value) {
+    let output = machine.hop(args);
+    let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "hop {args:?} printed no JSON: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (output.status.code().unwrap(), report)
+}
+
+fn seat_seen_from(machine: &Machine) -> Value {
+    hop_json(machine, &["seat", "--json"]).1["seat"].clone()
+}
+
+#[test]
+fn an_agent_on_any_machine_hops_the_screen_the_user_is_sitting_at() {
+    let (mac_mini, sthdev, _mac_mini_daemon, _sthdev_daemon) =
+        home_pair(EVERYTHING_AND_STEER, EVERYTHING_AND_STEER);
+    let viewer = FakeViewer::listen(&mac_mini);
+    assert_eq!(
+        sthdev.link_to("mac-mini").unwrap()["sends"],
+        serde_json::json!(["pixels", "input", "wakeup", "steer"])
+    );
+
+    let (unknown_code, unknown) = hop_json(&sthdev, &["to", "mac-mini", "--json"]);
+    assert_eq!(
+        (unknown_code, unknown["outcome"].as_str()),
+        (3, Some("no_seat"))
+    );
+    assert_eq!(sthdev.hop(&["seat"]).status.code(), Some(3));
+
+    real_input(&sthdev, 30_000_000);
+    real_input(&mac_mini, 0);
+    assert!(
+        eventually(|| seat_seen_from(&sthdev) == "mac-mini"),
+        "sthdev never learned the user sits at the mac mini"
+    );
+    assert_eq!(seat_seen_from(&mac_mini), "mac-mini");
+
+    let (dry_code, dry) = hop_json(&sthdev, &["to", "sthdev", "--json", "--dry-run"]);
+    assert_eq!((dry_code, dry["outcome"].as_str()), (0, Some("would_hop")));
+    assert!(viewer.heard().is_empty(), "a dry run reached the viewer");
+
+    let (code, shown) = hop_json(&sthdev, &["to", "sthdev", "--json"]);
+    assert_eq!(code, 0, "{shown}");
+    assert_eq!(shown["outcome"], "shown");
+    assert_eq!(shown["seat"], "mac-mini");
+    let heard = viewer.heard();
+    assert_eq!(heard.len(), 1);
+    assert_eq!(heard[0]["peer"], "sthdev");
+    assert_eq!(heard[0]["reason"], "command");
+
+    let (here_code, here) = hop_json(&sthdev, &["to", "mac-mini", "--json"]);
+    assert_eq!(
+        (here_code, here["outcome"].as_str()),
+        (0, Some("already_there"))
+    );
+
+    let plain = sthdev.hop(&["back"]);
+    assert_eq!(plain.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&plain.stdout).trim(),
+        "mac-mini went back to what was in front before"
+    );
+    let heard = viewer.heard();
+    assert_eq!(heard.len(), 2);
+    assert!(heard[1]["back"]["requested_at_micros"].as_u64().unwrap() > 0);
+
+    let (local_code, local) = hop_json(&mac_mini, &["to", "sthdev", "--json"]);
+    assert_eq!((local_code, local["outcome"].as_str()), (0, Some("shown")));
+    assert_eq!(
+        viewer.heard().len(),
+        3,
+        "the seat itself hops through its own viewer"
+    );
+
+    let metrics = metrics_of(&sthdev);
+    assert!(metrics.contains("\"event\":\"hop_asked\""));
+    let seat_metrics = metrics_of(&mac_mini);
+    assert!(seat_metrics.contains("\"event\":\"steer_done\",\"from\":\"sthdev\""));
+}
+
+#[test]
+fn the_seat_follows_real_input_but_not_input_screen_hop_injected() {
+    let (mac_mini, sthdev, _mac_mini_daemon, _sthdev_daemon) =
+        home_pair(EVERYTHING_AND_STEER, EVERYTHING_AND_STEER);
+    real_input(&mac_mini, 5_000_000);
+    real_input(&sthdev, 0);
+    assert!(eventually(|| seat_seen_from(&mac_mini) == "sthdev"));
+    real_input(&mac_mini, 0);
+    assert!(eventually(|| seat_seen_from(&sthdev) == "mac-mini"));
+
+    let (mut capture, _) = FrameClient::connect(&sthdev, RoleRequest::Capture);
+    let (mut viewer, _) = FrameClient::connect(
+        &mac_mini,
+        RoleRequest::Viewer {
+            peer: "sthdev".to_owned(),
+        },
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    viewer.send(&ClientMessage::Input(LocalInput {
+        marker: None,
+        kind: InputKind::Move { x: 1, y: 1 },
+    }));
+    capture.next_input();
+    real_input(&sthdev, 0);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        seat_seen_from(&mac_mini),
+        "mac-mini",
+        "input the mac mini injected into sthdev moved the seat to sthdev"
+    );
+}
+
+#[test]
+fn hopping_needs_steer_from_both_policies() {
+    let without_steer = "    channels: [pixels, input, wakeup]\n";
+    let (mac_mini, sthdev, _mac_mini_daemon, _sthdev_daemon) =
+        home_pair(EVERYTHING_AND_STEER, without_steer);
+    let viewer = FakeViewer::listen(&mac_mini);
+    real_input(&mac_mini, 0);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        seat_seen_from(&sthdev),
+        Value::Null,
+        "a machine that may not steer the mac mini learned its input time"
+    );
+    real_input(&sthdev, 60_000_000);
+    let (code, report) = hop_json(&mac_mini, &["to", "sthdev", "--json"]);
+    assert_eq!((code, report["outcome"].as_str()), (0, Some("shown")));
+    let (_, from_sthdev) = hop_json(&mac_mini, &["seat", "--json"]);
+    assert_eq!(from_sthdev["seat"], "mac-mini");
+    let sthdev_seat = hop_json(&sthdev, &["seat", "--json"]).1;
+    assert_eq!(sthdev_seat["seat"], "sthdev", "{sthdev_seat}");
+    let (back_code, back) = hop_json(&sthdev, &["back", "--json"]);
+    assert_eq!(back["seat"], "sthdev");
+    assert_ne!(back_code, 2, "{back}");
+    assert_eq!(
+        viewer.heard().len(),
+        1,
+        "only the mac mini's own hop reached its viewer"
+    );
+}
+
+#[test]
+fn the_seat_refuses_to_show_a_machine_its_policy_does_not_let_it_watch() {
+    let steer_only = "    channels: [steer, input]\n";
+    let (mac_mini, sthdev, _mac_mini_daemon, _sthdev_daemon) =
+        home_pair(steer_only, EVERYTHING_AND_STEER);
+    let viewer = FakeViewer::listen(&mac_mini);
+    real_input(&mac_mini, 0);
+    assert!(eventually(|| seat_seen_from(&sthdev) == "mac-mini"));
+    let (code, refused) = hop_json(&sthdev, &["to", "sthdev", "--json"]);
+    assert_eq!(
+        (code, refused["outcome"].as_str()),
+        (2, Some("refused")),
+        "{refused}"
+    );
+    assert!(viewer.heard().is_empty());
+}
+
+#[test]
+fn the_mac_app_takes_a_hop_and_reports_what_it_did() {
+    let mac_mini = Machine::new("mac-mini").notified_by_app();
+    let sthdev = Machine::new("sthdev");
+    mac_mini.write_policy(&format!(
+        "machines:\n  sthdev: {}\nallow:\n  - with: [sthdev]\n{EVERYTHING_AND_STEER}",
+        sthdev.key()
+    ));
+    let mac_mini_daemon = mac_mini.start(0);
+    sthdev.write_policy(&format!(
+        "machines:\n  mac-mini: {}\nreach:\n  mac-mini: [\"{}\"]\nallow:\n  - with: [mac-mini]\n{EVERYTHING_AND_STEER}",
+        mac_mini.key(),
+        reach(mac_mini_daemon.port)
+    ));
+    let _sthdev_daemon = sthdev.start(0);
+    assert!(eventually(|| sthdev.link_to("mac-mini").is_some()));
+    real_input(&mac_mini, 0);
+    assert!(eventually(|| seat_seen_from(&sthdev) == "mac-mini"));
+
+    let (code, no_app) = hop_json(&sthdev, &["to", "sthdev", "--json"]);
+    assert_eq!((code, no_app["outcome"].as_str()), (1, Some("failed")));
+    assert!(
+        no_app["message"]
+            .as_str()
+            .unwrap()
+            .contains("app is not running")
+    );
+
+    let state = mac_mini.state();
+    let app = std::thread::spawn(move || {
+        let ask = |request: Value| {
+            let mut stream = UnixStream::connect(state.join("hopd.sock")).unwrap();
+            stream.write_all(format!("{request}\n").as_bytes()).unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).unwrap();
+            serde_json::from_str::<Value>(answer.trim()).unwrap()
+        };
+        let taken = ask(serde_json::json!({"request": "take_steer"}));
+        let steer = taken["steer"].clone();
+        let recorded =
+            ask(serde_json::json!({"request": "steered", "id": steer["id"], "outcome": "shown"}));
+        (steer, recorded)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let (code, shown) = hop_json(&sthdev, &["to", "sthdev", "--json"]);
+    let (steer, recorded) = app.join().unwrap();
+    assert_eq!(
+        (code, shown["outcome"].as_str()),
+        (0, Some("shown")),
+        "{shown}"
+    );
+    assert_eq!(steer["action"], "to");
+    assert_eq!(steer["machine"], "sthdev");
+    assert_eq!(recorded["known"], true);
+}
+
+#[test]
+fn hop_mcp_lists_the_three_tools_and_answers_the_seat() {
+    let (mac_mini, _sthdev, _mac_mini_daemon, _sthdev_daemon) =
+        home_pair(EVERYTHING_AND_STEER, EVERYTHING_AND_STEER);
+    real_input(&mac_mini, 0);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hop"))
+        .arg("--config-dir")
+        .arg(mac_mini.config())
+        .arg("--state-dir")
+        .arg(mac_mini.state())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let requests = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "hop_seat", "arguments": {}}}),
+    ];
+    let input: String = requests
+        .iter()
+        .map(|request| format!("{request}\n"))
+        .collect();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let replies: Vec<Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        replies.len(),
+        3,
+        "a notification got an answer: {replies:?}"
+    );
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "screen-hop");
+    let tools: Vec<&str> = replies[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools, vec!["hop_to", "hop_back", "hop_seat"]);
+    assert_eq!(
+        replies[2]["result"]["structuredContent"]["seat"],
+        "mac-mini"
+    );
+    assert_eq!(replies[2]["result"]["isError"], false);
 }

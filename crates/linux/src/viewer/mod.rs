@@ -17,7 +17,7 @@ use hop::frames::wire::{
     ClientMessage, DaemonMessage, LinkState, LocalInput, RoleRequest, TileBatch,
 };
 use hop::paths::Paths;
-use hop::view::{ViewReason, ViewRequest, unix_micros};
+use hop::view::{BackOutcome, ViewReason, ViewRequest, unix_micros};
 use hop_policy::MachineName;
 use hop_proto::InputKind;
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
@@ -148,8 +148,11 @@ fn serve(paths: &Paths, initial: Vec<ViewRequest>, warm: &[String]) -> Result<()
     };
     let (mailbox, mail) = mailbox::<Incoming>()?;
     let shows = mailbox.clone();
-    launcher::serve(listener, move |request| {
-        shows.post(Incoming::Show(request));
+    launcher::serve(listener, move |call| {
+        shows.post(match call {
+            launcher::Call::Show(request) => Incoming::Show(request),
+            launcher::Call::Back(outcome) => Incoming::Back(outcome),
+        });
     });
     let connection =
         Connection::connect_to_env().map_err(|error| ViewerError::Wayland(error.to_string()))?;
@@ -188,6 +191,7 @@ fn run(
 
 pub enum Incoming {
     Show(ViewRequest),
+    Back(Sender<BackOutcome>),
     Attached {
         peer: MachineName,
         input: Sender<LocalInput>,
@@ -309,6 +313,9 @@ impl Viewer {
     fn handle(&mut self, incoming: Incoming) {
         match incoming {
             Incoming::Show(request) => self.show(request),
+            Incoming::Back(outcome) => {
+                let _ = outcome.send(self.back_when_asked());
+            }
             Incoming::Attached { peer, input } => {
                 if let Some(view) = self.views.get_mut(&peer) {
                     view.input = Some(input);
@@ -411,7 +418,9 @@ impl Viewer {
 
     fn act(&mut self, action: Action) {
         match action {
-            Action::Back { .. } => self.go_back(),
+            Action::Back { .. } => {
+                self.go_back();
+            }
             Action::Send { peer, kind, marked } => self.send(&peer, kind, marked),
             Action::Point { peer, x, y, marked } => {
                 if let Some(kind) = self.pointer_move(&peer, x, y) {
@@ -479,7 +488,7 @@ impl Viewer {
         }
     }
 
-    fn go_back(&mut self) {
+    fn go_back(&mut self) -> bool {
         let started = Instant::now();
         let returned = match (&self.hyprland, &self.back_to) {
             (Some(hyprland), Some(place)) => hyprland::go_back(hyprland, place).returned(),
@@ -489,6 +498,21 @@ impl Viewer {
             back_micros: micros(started.elapsed()),
             returned,
         });
+        returned
+    }
+
+    fn back_when_asked(&mut self) -> BackOutcome {
+        let viewer_in_front = self.hyprland.as_ref().is_some_and(|hyprland| {
+            hyprland::where_focus_is(hyprland).window_pid == Some(std::process::id())
+        });
+        let somewhere_to_return = self.back_to.is_some();
+        if !viewer_in_front || !somewhere_to_return {
+            return BackOutcome::NothingToGoBackTo;
+        }
+        match self.go_back() {
+            true => BackOutcome::WentBack,
+            false => BackOutcome::NothingToGoBackTo,
+        }
     }
 
     fn surface_tag(surface: &wl_surface::WlSurface) -> Option<SurfaceTag> {

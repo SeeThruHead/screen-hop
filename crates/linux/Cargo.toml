@@ -13,6 +13,10 @@ name = "hop-host"
 path = "src/bin/hop-host.rs"
 
 [[bin]]
+name = "hop-idle"
+path = "src/bin/hop-idle.rs"
+
+[[bin]]
 name = "hop-pattern"
 path = "src/bin/hop-pattern.rs"
 

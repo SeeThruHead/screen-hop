@@ -8,6 +8,8 @@ use hop_proto::MonoMicros;
 use hop_wakeup::UnixMillis;
 use serde::Serialize;
 
+use crate::steer::HopOutcome;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
@@ -154,6 +156,26 @@ pub enum Event {
         peer: String,
         marker: u64,
         input_to_paint_micros: u64,
+    },
+    HopAsked {
+        action: String,
+        machine: Option<String>,
+        seat: Option<String>,
+        outcome: HopOutcome,
+        dry_run: bool,
+        micros: u64,
+    },
+    SteerDone {
+        from: String,
+        action: String,
+        machine: Option<String>,
+        outcome: String,
+        micros: u64,
+    },
+    InputWatch {
+        source: String,
+        running: bool,
+        reason: String,
     },
 }
 

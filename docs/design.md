@@ -35,9 +35,9 @@ Every machine runs `hopd`, a Rust daemon that owns everything that crosses betwe
 | `hop-transport` | Link kinds, candidate ranking, `Backend`, `dial_best`/`dial_faster` | Pure ranking, I/O at the edge |
 | `hop-store` | SQLite outbox and inbox | The only persistence |
 | `hop-codec` | `Frame`, the changed-tile encoder, `Picture` (decoded tiles), the wire `Tile` | Pure |
-| `hop` | `hopd` and the `hop` CLI: sessions, peers, outbox/inbox workers, notifier, control socket, frame socket (with its blocking client and the tile `Canvas` every viewer paints), pixels and input channels, metrics, `hop bench` and its reference picture | Orchestration |
+| `hop` | `hopd` and the `hop` CLI: sessions, peers, outbox/inbox workers, notifier, control socket, frame socket (with its blocking client and the tile `Canvas` every viewer paints), pixels and input channels, the seat (`presence`, pure; `seat`, `input_watch`) and steering (`steer`, `hop to`, `hop back`, `hop mcp`), metrics, `hop bench` and its reference picture | Orchestration |
 
-| `hop-linux` | `hop-viewer` (Wayland viewer and its launcher), `hop-host` (screencopy capture and virtual input), `hop-pattern` (shows the bench's reference picture, still or `--scroll`ing one cell row a frame); builds to stubs off Linux | Pure layout, keys, seat; Wayland at the edge |
+| `hop-linux` | `hop-viewer` (Wayland viewer and its launcher), `hop-host` (screencopy capture and virtual input), `hop-idle` (`ext_idle_notifier_v1` input idle, for the seat), `hop-pattern` (shows the bench's reference picture, still or `--scroll`ing one cell row a frame); builds to stubs off Linux | Pure layout, keys, seat; Wayland at the edge |
 
 The macOS side is `macos/`, a Swift package (see "macOS app").
 
@@ -100,7 +100,7 @@ All three are plain Wayland clients on `wayland-client`'s pure Rust backend (no 
 
 Viewer (`hop-viewer`):
 
-- `hop-viewer serve` is the launcher: it owns `$STATE/viewer.sock` (JSON lines, `{"peer","requested_at_micros","reason":"click"|"command"}` answered by `{"accepted":bool}`) and keeps one view per peer attached to `frames.sock` as a viewer, so coming back to a screen already shown is a workspace switch, not a reconnect. `--warm <peer>` attaches before anything is shown. `hop-viewer show <peer>` asks a running launcher, or becomes one.
+- `hop-viewer serve` is the launcher: it owns `$STATE/viewer.sock` (JSON lines, `{"peer","requested_at_micros","reason":"click"|"command"}` answered by `{"accepted":bool}`, and `{"back":{"requested_at_micros"}}` answered by `{"back":"went_back"|"nothing_to_go_back_to"}` once the back action ran; it went back only if a viewer window had focus and there was a place to return to) and keeps one view per peer attached to `frames.sock` as a viewer, so coming back to a screen already shown is a workspace switch, not a reconnect. `--warm <peer>` attaches before anything is shown. `hop-viewer show <peer>` asks a running launcher, or becomes one.
 - Drawing is `wl_shm` with damage, no GPU. The tiles arrive decoded, and at 1:1 there is nothing to scale, so a GPU path would only add an upload and a swapchain frame. Two buffers per window; each repaint writes only what changed since that buffer was last written (a damage log by generation) and hands the compositor exact `damage_buffer` rectangles, paced by frame callbacks. A slow present never queues pictures: tiles keep landing on one canvas and the next frame callback paints whatever is newest.
 - HiDPI: `wp_fractional_scale_v1` plus `wp_viewporter` (or the integer `preferred_buffer_scale`), and the buffer is always the window's size in physical pixels, so a picture the size of the view lands pixel for pixel. A smaller picture is centred on black; a larger one is shown 1:1 and pans with the pointer (offset = overflow × pointer position / view size), never scaled.
 - Input: `zwp_keyboard_shortcuts_inhibit` while the window has focus, so Super shortcuts reach the remote; keys go out as HID usages from the evdev codes `wl_keyboard` already reports (no xkb in the viewer). Presses and every 30th pointer move carry a fresh marker. The seat is a pure state machine (`Seat::step(event) -> (Seat, actions)`): it catches Ctrl+Alt+Super+B and its release, sends a release for every held key when focus leaves, and turns a click on the Back button subsurface into Back.
@@ -121,9 +121,9 @@ Units for all three are in `deploy/systemd/` (user units bound to `graphical-ses
 
 One file per machine, `~/.config/screen-hop/policy.yaml`, in the shape of sth-seat's policy: pinned keys under `machines`, rules under `allow`, anything not listed gets nothing.
 
-Channels are a closed set: `pixels`, `input`, `clipboard`, `files`, `wakeup`. Rules are directional: `send` is what flows from this machine to the peer, `receive` is what this machine accepts from it, and `channels` means both. What opens for a pair is, in each direction, the intersection of the sender's `send` and the receiver's `receive`. Widening one machine's file never opens anything the other did not grant.
+Channels are a closed set: `pixels`, `input`, `clipboard`, `files`, `wakeup`, `steer`. Rules are directional: `send` is what flows from this machine to the peer, `receive` is what this machine accepts from it, and `channels` means both. What opens for a pair is, in each direction, the intersection of the sender's `send` and the receiver's `receive`. Widening one machine's file never opens anything the other did not grant.
 
-For pixels, "send" means "my screen is shown there"; for input, "send" means "I control the peer".
+For pixels, "send" means "my screen is shown there"; for input, "send" means "I control the peer"; for steer, "send" means "I may hop the peer's viewer" (see "Hopping the seat"). A work Mac never steers a home machine: neither home file grants it `steer`.
 
 Work Mac:
 
@@ -153,7 +153,7 @@ allow:
     receive: [pixels, wakeup]
     send: [input]
   - with: [sthdev]
-    channels: [pixels, input, clipboard, files, wakeup]
+    channels: [pixels, input, clipboard, files, wakeup, steer]
 ```
 
 STHDEV:
@@ -169,7 +169,7 @@ allow:
     receive: [pixels, wakeup]
     send: [input]
   - with: [mac-mini]
-    channels: [pixels, input, clipboard, files, wakeup]
+    channels: [pixels, input, clipboard, files, wakeup, steer]
 ```
 
 The work Mac never receives pixels, clipboard or files from home, and never sends clipboard or files, whatever the home files say.
@@ -192,8 +192,11 @@ Messages (postcard, split into Noise records with a more/last flag, 64 MiB cap):
 | `InputEvent { seq, sent_at, marker, kind }` | input, forward | move, button, scroll, key |
 | `Bye` | control | clean close |
 | `ViewerWatching { watching }` | pixels, reply | the receiving side has a viewer of this peer attached, or no longer has one; the sender encodes only while it is true |
+| `Presence { last_input_age_micros }` | steer, reply | how long ago this machine last saw real local input (none yet: `None`); sent to every machine that may steer it, at link up and whenever it changes |
+| `Steer { id, action: To { machine } or Back }` | steer, forward | hop the receiver's viewer: show `machine`, or go back |
+| `SteerDone { id, outcome }` | steer, reply | `Shown`, `WentBack`, `NothingToGoBackTo`, `Refused { reason }` or `Failed { reason }` |
 
-Wire rule: postcard has no field tags, so an existing variant never changes shape. New data comes as a new variant at the end of `Message`, and `Hello.protocol` names the version. Old messages stay as golden-byte fixtures that must keep decoding. Protocol 2 added `ViewerWatching`; a protocol 1 peer could not decode it, so the two refuse each other at `Hello` with a clear reason instead of dropping the link on the first unknown message.
+Wire rule: postcard has no field tags, so an existing variant never changes shape. New data comes as a new variant at the end of `Message`, and `Hello.protocol` names the version. Old messages stay as golden-byte fixtures that must keep decoding. Protocol 2 added `ViewerWatching`; a protocol 1 peer could not decode it, so the two refuse each other at `Hello` with a clear reason instead of dropping the link on the first unknown message. `Presence`, `Steer` and `SteerDone` came without a protocol bump: they flow only on a link that agreed `steer`, and an older peer can never agree it, because it cannot name the channel. The one way to break a link is to grant `steer` in a policy while the peer still runs a build without it: its `Hello` offer then carries a channel the old build cannot decode and the link fails at `Hello`. Upgrade both machines before granting `steer`.
 
 ## Transport selection and failover
 
@@ -216,6 +219,29 @@ Discovery: Thunderbolt Bridge and USB links get self-assigned addresses that cha
 4. The receiver's notifier shows unshown rows: on Linux hopd itself calls `org.freedesktop.Notifications.Notify` over the session bus (zbus) with a "Show <machine>" action and waits for `ActionInvoked` or `NotificationClosed` for that id; macOS the app's own UserNotifications notification.
 5. Clicking it marks the row clicked (`wake_clicked`) and brings the sender's screen up in the viewer: on Linux hopd sends a view request (reason `click`) to `hop-viewer` on `viewer.sock`, starting `hop-viewer show` if nothing listens. `hop view <machine>` sends the same request by hand.
 6. Back: before coming forward the viewer records what was in front (macOS `NSWorkspace.frontmostApplication`; Hyprland `j/activewindow` and `j/activeworkspace` over its IPC socket, kept from before when the viewer itself is in front). Ctrl+Alt+Super+B (macOS ⌃⌥⌘B), caught locally and never forwarded, or the on-screen Back button, returns there (`activate()`; on Hyprland focus that window by address if `j/clients` still lists it, otherwise its workspace by id). Hyprland 0.56 with a Lua config takes `dispatch hl.dsp.focus({ window = "address:…" })`; when that answers `error`, the classic `focuswindow address:…` / `workspace <id>` is sent instead.
+
+## Hopping the seat
+
+An agent on any linked machine can move the screen Shane is sitting at, with no confirmation: "hop me to the work Mac", "hop me back".
+
+```
+hop to <machine> [--json] [--dry-run]
+hop back [--json] [--dry-run]
+hop seat [--json]
+hop mcp
+```
+
+Each prints one plain line (or one JSON object with `outcome`, `seat`, `machine`, `message`, `micros`). Exit codes: 0 done or a no-op that says so (`shown`, `went_back`, `already_there`, `nothing_to_go_back_to`, `would_hop` for a dry run), 1 failed (hopd down, no viewer, no answer), 2 refused by policy or no link, 3 seat unknown. `hop to` the seat itself and `hop back` with no viewer in front are no-ops.
+
+The seat is the machine with the most recent real local input. Each hopd keeps a `LocalPresence`, a fold over observed input times and the times hopd handed input to its capture source: an input observed from 2.5 s after to 0.5 s before an injection is screen-hop's own and is ignored, so the machine being driven never looks like the seat. Observations come from the platform: on Linux hopd runs `hop-idle --idle-after-ms 1000` (or `swayidle` when `hop-idle` is missing), which uses `ext_idle_notifier_v1` input idle (version 2, so idle inhibitors such as a playing video do not hide input) and prints `idle`/`active`; while active hopd counts input every second, and on `idle` the last input was one second earlier. On macOS hopd reads `HIDIdleTime` from `ioreg -c IOHIDSystem` every second. `--input-watch off` turns both off; `{"request":"local_input","idle_micros"}` on `hopd.sock` adds an observation by hand (tests use it). A machine sends its last real input time as `Presence` only to machines that may steer it, so a machine without `steer` never learns when Shane last typed at home. The seat is computed from those facts when asked, never stored.
+
+Policy decides twice. The machine running the command needs a link to the seat with `steer` agreed outbound; then the seat checks its own link to the target: it hops to X only if its `Agreed` with X receives pixels and sends input (`Agreed::lets_this_side_view_and_drive`). A seat with no link to X refuses. Handlers follow the channel rule: `SteerSender` exists only with `steer` outbound, `SteerInbox` only with `steer` inbound, and a `Steer` on a link without them closes it.
+
+On the seat, `to` takes the same path as clicking a wake-up: on Linux a view request (reason `command`) to `hop-viewer` on `viewer.sock`, which records the back target before coming forward; `back` is the launcher's back request, the same Hyprland back as Ctrl+Alt+Super+B. On macOS hopd runs with `--viewer app` (the default with `--notifier app`): the app keeps a `{"request":"take_steer"}` waiting on `hopd.sock` (answered within 25 s with `{"answer":"steer","steer":{"id","action":"to"|"back","machine"}}` or `"steer":null`), does it (`to` opens the viewer as a click would, recording the frontmost app; `back` runs the hide-then-activate `BackPlan`) and answers `{"request":"steered","id","outcome":"shown"|"went_back"|"nothing_to_go_back_to"|"failed","detail"}`. A hop that finds no app waiting fails at once, and one queued for more than 5 s is dropped rather than run late.
+
+Metrics: `hop_asked` on the machine that ran the command (action, target, seat, outcome, dry run, command received to outcome in µs), `steer_done` on the seat (who asked, outcome, received to viewer handed over or back done), and the viewer's own `view_shown` measured from the moment the seat received the command. `input_watch` records which watcher runs.
+
+`hop mcp` is a stdio MCP server (newline-delimited JSON-RPC, no SDK) with tools `hop_to {machine}`, `hop_back` and `hop_seat`, each answering the same line as the CLI plus the JSON report as `structuredContent`; register it as a stdio server running `hop mcp`.
 
 ## Measurement
 
@@ -254,6 +280,9 @@ Levels as in AGENTS.md: 1 impossible state, 2 types, 3 checked constructor, 4 mo
 | Stale link entry after a dropped session | Registration is a drop guard; background tasks live in a `JoinSet` dropped with the session | 1 |
 | Frames pile up behind a slow link or viewer | Captures and decoded pictures sit in latest-only `watch` slots; a link encodes against what it last sent, a viewer gets tiles changed since what it last got | 1 |
 | Input dropped under load | Input sends are awaited end to end (socket, link queue, capture queue); only a missing link or capture source discards, and says so in metrics | 1 |
+| A work Mac (or any machine not granted it) drives a home viewer | `steer` is a channel like any other: default deny, `SteerInbox` exists only when both files grant it, a `Steer` without it closes the link | 1, 2 |
+| screen-hop's own injected input makes the driven machine look like the seat | `LocalPresence` folds observations and injections; an observation explained by an injection never moves the last real input, in any order | 1, 5 |
+| A stale seat after a link drops | Peer presence is keyed by link id and removed when that link unregisters; the seat is recomputed on every ask | 1 |
 | Corrupt or partial picture shown | `Picture::decode` refuses unknown, duplicate, wrong-length or source-less tiles and a first frame with gaps; the link closes | 3, 5 |
 
 ## Ports

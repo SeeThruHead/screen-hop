@@ -41,6 +41,35 @@ pub struct ViewAnswer {
     pub accepted: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackRequest {
+    pub back: BackAsked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackAsked {
+    pub requested_at_micros: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackOutcome {
+    WentBack,
+    NothingToGoBackTo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackAnswer {
+    pub back: BackOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LauncherRequest {
+    Back(BackRequest),
+    Show(ViewRequest),
+}
+
 pub fn unix_micros() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -59,13 +88,27 @@ impl ViewRequest {
 }
 
 pub async fn show(paths: &Paths, request: &ViewRequest) -> Result<(), HopError> {
-    match ask_viewer(&paths.viewer(), request).await {
+    match ask_viewer::<_, ViewAnswer>(&paths.viewer(), request).await {
         Ok(_) => Ok(()),
         Err(_) => start_viewer(paths, request),
     }
 }
 
-pub async fn ask_viewer(path: &Path, request: &ViewRequest) -> Result<ViewAnswer, HopError> {
+pub async fn back(paths: &Paths) -> Result<BackOutcome, HopError> {
+    let request = BackRequest {
+        back: BackAsked {
+            requested_at_micros: unix_micros(),
+        },
+    };
+    ask_viewer::<_, BackAnswer>(&paths.viewer(), &request)
+        .await
+        .map(|answer| answer.back)
+}
+
+pub async fn ask_viewer<Q: Serialize, A: serde::de::DeserializeOwned>(
+    path: &Path,
+    request: &Q,
+) -> Result<A, HopError> {
     let down = || HopError::ViewerDown(path.to_path_buf());
     let stream = tokio::time::timeout(VIEWER_TIMEOUT, UnixStream::connect(path))
         .await

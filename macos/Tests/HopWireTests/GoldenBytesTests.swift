@@ -192,4 +192,28 @@ func le<T: FixedWidthInteger>(_ value: T) -> [UInt8] { LittleEndian.bytes(value)
     #expect(try ControlAnswer.decode(wakeups) == .wakeups([WakeupForApp(from: "work-mac", id: "ab", text: "hi")]))
     #expect(try ControlAnswer.decode(Data(#"{"answer":"recorded","known":false}"#.utf8)) == .recorded(known: false))
   }
+
+  @Test func steerRequestsAndAnswersMatchHopd() throws {
+    #expect(String(decoding: ControlRequest.takeSteer.line, as: UTF8.self) == "{\"request\":\"take_steer\"}\n")
+    let steered = ControlRequest.steered(id: 7, outcome: .nothingToGoBackTo, detail: nil).line
+    #expect(
+      String(decoding: steered, as: UTF8.self)
+        == "{\"id\":7,\"outcome\":\"nothing_to_go_back_to\",\"request\":\"steered\"}\n")
+    let failed = ControlRequest.steered(id: 8, outcome: .failed, detail: "no").line
+    let object = try JSONSerialization.jsonObject(with: Data(failed.dropLast())) as? [String: Any]
+    #expect(object?["detail"] as? String == "no")
+    let to = Data(#"{"answer":"steer","steer":{"id":3,"action":"to","machine":"sthdev"}}"#.utf8)
+    guard case .steer(let steer) = try ControlAnswer.decode(to) else {
+      Issue.record("not steer")
+      return
+    }
+    #expect(steer?.hop == .to("sthdev"))
+    let back = Data(#"{"answer":"steer","steer":{"id":4,"action":"back","machine":null}}"#.utf8)
+    guard case .steer(let backSteer) = try ControlAnswer.decode(back) else {
+      Issue.record("not steer")
+      return
+    }
+    #expect(backSteer?.hop == .back)
+    #expect(try ControlAnswer.decode(Data(#"{"answer":"steer","steer":null}"#.utf8)) == .steer(nil))
+  }
 }

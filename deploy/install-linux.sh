@@ -21,7 +21,7 @@ config="${XDG_CONFIG_HOME:-$HOME/.config}/screen-hop"
 cd "$repo"
 cargo build --locked --release -p hop -p hop-linux
 mkdir -p "$bin" "$units"
-install -m 755 target/release/hopd target/release/hop target/release/hop-viewer target/release/hop-host "$bin/"
+install -m 755 target/release/hopd target/release/hop target/release/hop-viewer target/release/hop-host target/release/hop-idle "$bin/"
 install -m 644 deploy/systemd/hopd.service deploy/systemd/hop-viewer.service deploy/systemd/hop-host.service "$units/"
 
 [ -f "$config/identity.json" ] || "$bin/hop" init --name "$name"

@@ -110,6 +110,19 @@ public enum Control {
     return try ControlAnswer.decode(line)
   }
 
+  public static let steerWaitSeconds = 30
+
+  public static func waitForSteer(at path: String) throws -> SteerForApp? {
+    let socket = try UnixSocket.connect(path: path, timeoutSeconds: steerWaitSeconds)
+    try socket.write(ControlRequest.takeSteer.line)
+    let line = try socket.readToEnd(limit: 64 * 1024)
+    socket.close()
+    guard case .steer(let steer) = try ControlAnswer.decode(line) else {
+      throw ControlError.unexpected("steer")
+    }
+    return steer
+  }
+
   public static func status(at path: String) throws -> DaemonStatus {
     guard case .status(let status) = try ask(.status, at: path) else {
       throw ControlError.unexpected("status")

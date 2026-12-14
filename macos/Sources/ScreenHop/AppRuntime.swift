@@ -39,6 +39,7 @@ final class AppRuntime: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var host: ScreenHost?
   private var notifications: WakeupNotifications?
   private let background = DispatchQueue(label: "screen-hop.control", qos: .utility)
+  private let steering = DispatchQueue(label: "screen-hop.steer", qos: .userInitiated)
 
   init(options: LaunchOptions) {
     self.options = options
@@ -61,6 +62,7 @@ final class AppRuntime: NSObject, NSApplicationDelegate, NSMenuDelegate {
     options.view.map { show($0, openedAtMicros: HostClock.nowMicros()) }
     options.view.flatMap { peer in options.backAfterSeconds.map { (peer, $0) } }.map(scheduleBack)
     if options.host { perform(.startHosting) }
+    waitForSteer()
   }
 
   private func scheduleBack(peer: String, after seconds: Double) {
@@ -163,14 +165,55 @@ final class AppRuntime: NSObject, NSApplicationDelegate, NSMenuDelegate {
     show(wakeup.from, openedAtMicros: clickedAt)
   }
 
-  private func show(_ peer: String, openedAtMicros: UInt64) {
+  @discardableResult
+  private func show(_ peer: String, openedAtMicros: UInt64) -> Bool {
     switch Result(catching: { try viewers[peer] ?? makeViewer(peer) }) {
     case .success(let viewer):
       viewers[peer] = viewer
       dispatch(.viewing(peer))
       viewer.open(openedAtMicros: openedAtMicros)
+      return true
     case .failure(let error):
       AppLog.line("viewer for \(peer) failed: \(error)")
+      return false
+    }
+  }
+
+  private func waitForSteer() {
+    let path = options.paths.control
+    steering.async { [weak self] in
+      let waited = Result { try Control.waitForSteer(at: path) }
+      Task { @MainActor in self?.steerArrived(waited) }
+    }
+  }
+
+  private func steerArrived(_ waited: Result<SteerForApp?, Error>) {
+    switch waited {
+    case .success(let steer):
+      steer.map(steered)
+      waitForSteer()
+    case .failure:
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.waitForSteer() }
+    }
+  }
+
+  private func steered(_ steer: SteerForApp) {
+    let (outcome, detail) = perform(steer.hop)
+    AppLog.line("hop \(steer.action) \(steer.machine ?? ""): \(outcome.rawValue)")
+    report(.steered(id: steer.id, outcome: outcome, detail: detail))
+  }
+
+  private func perform(_ hop: SteerForApp.Hop) -> (SteerOutcomeForApp, String?) {
+    switch hop {
+    case .to(let machine):
+      let opened = show(machine, openedAtMicros: HostClock.nowMicros())
+      return opened ? (.shown, nil) : (.failed, "the viewer of \(machine) could not open")
+    case .back:
+      guard let peer = state.viewing, let viewer = viewers[peer] else { return (.nothingToGoBackTo, nil) }
+      viewer.back()
+      return (.wentBack, nil)
+    case .unknown(let action):
+      return (.failed, "this app does not know the hop action \(action)")
     }
   }
 

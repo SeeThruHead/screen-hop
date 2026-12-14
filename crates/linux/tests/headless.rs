@@ -189,6 +189,8 @@ impl Machine {
                 port: 0,
                 also_to: vec![],
             },
+            viewer: hop::steer::ViewerBackend::Launcher(paths.clone()),
+            input_watch: hop::input_watch::InputWatch::Off,
         };
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let thread = std::thread::spawn(move || {
@@ -438,4 +440,33 @@ fn the_linux_host_and_viewer_carry_a_real_screen_and_input_through_hopd() {
     });
     assert!(metrics.is_some(), "the viewer never reported view_shown");
     assert!(alpha.metrics().contains("\"event\":\"input_delivered\""));
+}
+
+#[test]
+fn hop_idle_says_idle_once_the_compositor_sees_no_input() {
+    if !have("sway") {
+        eprintln!("skipped: needs sway for a headless Wayland session");
+        return;
+    }
+    let sway = Sway::start();
+    let mut watcher = sway.command(env!("CARGO_BIN_EXE_hop-idle"));
+    let child = watcher
+        .args(["--idle-after-ms", "300"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut watcher = Killed(child);
+    let stdout = watcher.0.stdout.take().unwrap();
+    let (lines, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        std::io::BufRead::lines(std::io::BufReader::new(stdout))
+            .map_while(Result::ok)
+            .for_each(|line| {
+                let _ = lines.send(line);
+            })
+    });
+    assert_eq!(
+        heard.recv_timeout(Duration::from_secs(5)).ok().as_deref(),
+        Some("idle")
+    );
 }

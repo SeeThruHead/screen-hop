@@ -13,6 +13,8 @@ use crate::context::{LinkHandle, Shared, WakeupSender};
 use crate::input::{InputInbox, InputSender};
 use crate::metrics::Event;
 use crate::pixels::{PixelInbox, PixelSender, WatchedBy, WatchingReporter};
+use crate::seat::PresenceReporter;
+use crate::steer::{SteerInbox, SteerReplies, SteerSender};
 use crate::{discovery, inbox, outbox};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -44,6 +46,8 @@ struct Channels {
     pixels_in: Option<PixelInbox>,
     watched_by: Option<WatchedBy>,
     input_in: Option<InputInbox>,
+    steer_in: Option<SteerInbox>,
+    steer_replies: Option<SteerReplies>,
 }
 
 impl Channels {
@@ -60,6 +64,8 @@ impl Channels {
             pixels_in: PixelInbox::open(context, peer, agreed),
             watched_by: WatchedBy::open(context, peer, agreed, link.id),
             input_in: InputInbox::open(context, peer, agreed),
+            steer_in: SteerInbox::open(context, peer, agreed, outgoing),
+            steer_replies: SteerReplies::open(context, peer, agreed, link.id),
         }
     }
 }
@@ -169,6 +175,7 @@ async fn serve(
         agreed,
         wakeup: WakeupSender::open(agreed, &outgoing),
         input: InputSender::open(agreed, &outgoing),
+        steer: SteerSender::open(agreed, &outgoing),
         since: UnixMillis::now(),
     };
     let background = Background::start(BackgroundTasks {
@@ -179,6 +186,7 @@ async fn serve(
         },
         pinger: ping_forever(context.clone(), outgoing.clone()).boxed(),
         watching: WatchingReporter::open(&context, &peer, agreed, &outgoing),
+        presence: PresenceReporter::open(&context, agreed, &outgoing),
     });
     let channels = Channels::open(&context, &peer, &link, &outgoing);
     let registration = Registration::new(&context, &peer, link);
@@ -238,6 +246,7 @@ struct BackgroundTasks {
     writer: Writer,
     pinger: BoxFuture<'static, ()>,
     watching: Option<WatchingReporter>,
+    presence: Option<PresenceReporter>,
 }
 
 impl Background {
@@ -245,10 +254,14 @@ impl Background {
         let watching = tasks
             .watching
             .map(|reporter| reporter.report_forever().boxed());
+        let presence = tasks
+            .presence
+            .map(|reporter| reporter.report_forever().boxed());
         Background {
             _running: [tasks.writer.write_forever().boxed(), tasks.pinger]
                 .into_iter()
                 .chain(watching)
+                .chain(presence)
                 .collect(),
         }
     }
@@ -371,6 +384,21 @@ async fn dispatch(
                 .await;
             Ok(())
         }
+        (_, Message::Steer(steer)) => channels
+            .steer_in
+            .as_ref()
+            .ok_or_else(|| not_agreed(Channel::Steer))
+            .map(|inbox| inbox.receive(steer)),
+        (_, Message::SteerDone(done)) => channels
+            .steer_replies
+            .as_ref()
+            .ok_or_else(|| not_agreed(Channel::Steer))
+            .map(|replies| replies.done(done)),
+        (_, Message::Presence(presence)) => channels
+            .steer_replies
+            .as_ref()
+            .ok_or_else(|| not_agreed(Channel::Steer))
+            .map(|replies| replies.presence(presence)),
         (_, Message::Hello(_)) => Err(SessionEnd::Violation("Hello sent twice".to_owned())),
         (_, other) => Err(SessionEnd::Violation(format!("unexpected {other:?}"))),
     }

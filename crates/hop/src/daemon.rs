@@ -11,10 +11,12 @@ use tokio::task::JoinSet;
 use crate::context::{Context, ContextParts, Shared};
 use crate::discovery::{self, BeaconOptions};
 use crate::error::HopError;
+use crate::input_watch::{self, InputWatch};
 use crate::metrics::{Event, Metrics};
 use crate::notifier::Notifier;
 use crate::paths::Paths;
 use crate::session::{self, Route};
+use crate::steer::ViewerBackend;
 use crate::{control, frames, identity, inbox, outbox, peers};
 
 pub struct DaemonOptions {
@@ -22,6 +24,8 @@ pub struct DaemonOptions {
     pub listen: String,
     pub notifier: Notifier,
     pub beacon: BeaconOptions,
+    pub viewer: ViewerBackend,
+    pub input_watch: InputWatch,
 }
 
 pub fn load_policy(paths: &Paths) -> Result<Policy, HopError> {
@@ -50,6 +54,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), HopError> {
         metrics: Metrics::to_file(paths.metrics()),
         notifier: options.notifier,
         listen: bound.clone(),
+        viewer: options.viewer,
     });
     context.metrics.emit(Event::DaemonStarted { listen: bound });
     let services = [
@@ -59,6 +64,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), HopError> {
         outbox::deliver_forever(context.clone()).boxed(),
         inbox::show_forever(context.clone()).boxed(),
         discovery::run(context.clone(), options.beacon, bound_address.port()).boxed(),
+        input_watch::run(context.clone(), options.input_watch).boxed(),
     ];
     let peer_links = peers::wanted(&context)
         .into_iter()
