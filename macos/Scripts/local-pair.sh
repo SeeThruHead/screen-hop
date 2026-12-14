@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: local-pair.sh start|stop|restart-host <dir> [host-name] [viewer-name]"
+usage="usage: local-pair.sh start|stop|restart-host|restart-viewer <dir> [host-name] [viewer-name]"
 action=${1:?$usage}
 root=${2:?$usage}
 host_name=${3:-work-mac}
@@ -63,6 +63,11 @@ restart-host)
   stop_daemon host
   sleep "${DOWN_SECONDS:-2}"
   start_daemon host 49490 49491 silent
+  ;;
+restart-viewer)
+  stop_daemon viewer
+  sleep "${DOWN_SECONDS:-2}"
+  start_daemon viewer 49480 49481 "${VIEWER_NOTIFIER:-silent}"
   ;;
 *)
   echo "$usage" >&2

@@ -2,7 +2,7 @@ import Foundation
 import HopLink
 import HopWire
 
-public final class Host: @unchecked Sendable {
+public final class ScreenHost: @unchecked Sendable {
   public let target: CaptureTarget
   private let log: @Sendable (String) -> Void
   private let ledger = Guarded(MarkerLedger())
@@ -16,7 +16,7 @@ public final class Host: @unchecked Sendable {
     let injector = self.injector
     let ledger = self.ledger
     self.attachment = Attachment(path: paths.frames, role: .capture) { event in
-      Host.handle(event, injector: injector, ledger: ledger, log: log)
+      ScreenHost.handle(event, injector: injector, ledger: ledger, log: log)
     }
   }
 

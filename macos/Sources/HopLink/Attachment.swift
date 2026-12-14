@@ -33,6 +33,7 @@ public final class Attachment: @unchecked Sendable {
   }
 
   public func start() {
+    held.withLock { current.stopped = false }
     queue.async { self.cycle(failures: 0) }
   }
 

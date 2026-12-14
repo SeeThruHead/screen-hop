@@ -22,6 +22,7 @@ let package = Package(
     .testTarget(name: "HopLinkTests", dependencies: ["HopWire", "HopLink"]),
     .testTarget(name: "HopHostTests", dependencies: ["HopWire", "HopHost"]),
     .testTarget(name: "HopViewerTests", dependencies: ["HopWire", "HopViewer"]),
+    .testTarget(name: "ScreenHopTests", dependencies: ["ScreenHop", "HopWire"]),
   ],
   swiftLanguageModes: [.v5]
 )

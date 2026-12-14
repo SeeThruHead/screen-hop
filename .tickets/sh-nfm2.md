@@ -1,6 +1,6 @@
 ---
 id: sh-nfm2
-status: in_progress
+status: closed
 deps: [sh-lh3z]
 links: []
 created: 2026-12-14T10:15:06Z

@@ -1,6 +1,6 @@
 ---
 id: sh-8bwf
-status: open
+status: in_progress
 deps: [sh-nfm2]
 links: []
 created: 2026-12-14T10:15:06Z

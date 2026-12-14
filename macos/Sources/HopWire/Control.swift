@@ -37,6 +37,15 @@ public struct LinkStatus: Codable, Equatable, Sendable {
     case sinceMillis = "since_millis"
   }
 
+  public init(peer: String, kind: String, address: String, sends: [String], receives: [String], sinceMillis: UInt64) {
+    self.peer = peer
+    self.kind = kind
+    self.address = address
+    self.sends = sends
+    self.receives = receives
+    self.sinceMillis = sinceMillis
+  }
+
   public var receivesPixels: Bool { receives.contains("pixels") }
   public var sendsInput: Bool { sends.contains("input") }
 }
@@ -46,6 +55,13 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
   public let key: String
   public let listen: String
   public let links: [LinkStatus]
+
+  public init(name: String, key: String, listen: String, links: [LinkStatus]) {
+    self.name = name
+    self.key = key
+    self.listen = listen
+    self.links = links
+  }
 }
 
 public struct WakeupForApp: Codable, Equatable, Sendable {

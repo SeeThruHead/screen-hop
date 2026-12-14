@@ -1,6 +1,6 @@
 ---
 id: sh-0ujq
-status: open
+status: in_progress
 deps: [sh-8bwf]
 links: []
 created: 2026-12-14T10:15:06Z
