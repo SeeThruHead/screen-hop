@@ -90,6 +90,7 @@
         "hopd_input_echoed_ms": { "$ref": "#/$defs/measured" },
         "viewer_presented_fps": { "$ref": "#/$defs/measured" },
         "batches_per_second": { "$ref": "#/$defs/measured" },
+        "attach_to_first_picture_ms": { "$ref": "#/$defs/measured" },
         "link_round_trip_ms": { "$ref": "#/$defs/measured" },
         "wake_enqueue_to_ack_ms": { "$ref": "#/$defs/measured" }
       }

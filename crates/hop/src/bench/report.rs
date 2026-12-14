@@ -75,6 +75,12 @@ pub fn median(samples: &[f64]) -> Option<f64> {
     }
 }
 
+fn not_recorded() -> Measured {
+    Measured::Waiting {
+        reason: "recorded before hop bench measured it".to_owned(),
+    }
+}
+
 fn round(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
 }
@@ -108,6 +114,8 @@ pub struct Supporting {
     pub hopd_input_echoed_ms: Measured,
     pub viewer_presented_fps: Measured,
     pub batches_per_second: Measured,
+    #[serde(default = "not_recorded")]
+    pub attach_to_first_picture_ms: Measured,
     pub link_round_trip_ms: Measured,
     pub wake_enqueue_to_ack_ms: Measured,
 }

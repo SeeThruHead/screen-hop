@@ -32,6 +32,7 @@ pub struct Watched {
     pub batches: u64,
     pub full_frames: u64,
     pub painting_for: Duration,
+    pub attach_to_first_picture: Option<Duration>,
 }
 
 impl Watched {
@@ -60,6 +61,7 @@ struct Watch {
     markers_sent: u64,
     batches: u64,
     full_frames: u64,
+    attaching_at: Instant,
     first_picture_at: Option<Instant>,
     next_marker_at: Instant,
 }
@@ -80,6 +82,7 @@ struct Session<'a> {
 }
 
 pub fn watch(frames: &Path, plan: &WatchPlan) -> Result<Watched, FrameClientError> {
+    let attaching_at = Instant::now();
     let attached = client::attach(
         frames,
         RoleRequest::Viewer {
@@ -93,7 +96,7 @@ pub fn watch(frames: &Path, plan: &WatchPlan) -> Result<Watched, FrameClientErro
         messages: forward_messages(attached.reader),
         ends_at: started + plan.duration,
     };
-    let watched = std::iter::repeat(()).try_fold(Watch::new(started), |watch, ()| {
+    let watched = std::iter::repeat(()).try_fold(Watch::new(attaching_at, started), |watch, ()| {
         let happening = session.next_happening(&watch);
         session.react(watch, happening)
     });
@@ -180,7 +183,7 @@ impl Watch {
         (send_input && carries_input && painting).then_some(self.markers_sent + 1)
     }
 
-    fn new(started: Instant) -> Watch {
+    fn new(attaching_at: Instant, started: Instant) -> Watch {
         Watch {
             canvas: Canvas::default(),
             link: None,
@@ -189,6 +192,7 @@ impl Watch {
             markers_sent: 0,
             batches: 0,
             full_frames: 0,
+            attaching_at,
             first_picture_at: None,
             next_marker_at: started,
         }
@@ -266,6 +270,9 @@ impl Watch {
                 .first_picture_at
                 .map(|first| ends_at.saturating_duration_since(first))
                 .unwrap_or_default(),
+            attach_to_first_picture: self
+                .first_picture_at
+                .map(|first| first.saturating_duration_since(self.attaching_at)),
             canvas: self.canvas,
             link: self.link,
             echoes_micros: self.echoes_micros,

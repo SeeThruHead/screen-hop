@@ -263,6 +263,13 @@ fn supporting(runs: &[Run]) -> Supporting {
             .measured("no viewer reported view_rate for this peer"),
         batches_per_second: per_run(runs, |run| one(run.watched.batches_per_second()))
             .measured("fewer than two tile batches arrived after the first picture"),
+        attach_to_first_picture_ms: per_run(runs, |run| {
+            one(run
+                .watched
+                .attach_to_first_picture
+                .map(|elapsed| elapsed.as_secs_f64() * 1000.0))
+        })
+        .measured("no picture arrived after attaching"),
         link_round_trip_ms: per_run(runs, |run| run.recorded.round_trip_ms.clone())
             .measured("hopd recorded no round trip to this peer"),
         wake_enqueue_to_ack_ms: per_run(runs, |run| run.recorded.wake_ack_ms.clone())

@@ -100,6 +100,7 @@ fn report() -> Report {
             hopd_input_echoed_ms: measured.clone(),
             viewer_presented_fps: waiting(),
             batches_per_second: measured.clone(),
+            attach_to_first_picture_ms: measured.clone(),
             link_round_trip_ms: measured,
             wake_enqueue_to_ack_ms: waiting(),
         },
