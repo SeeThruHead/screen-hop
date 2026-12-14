@@ -37,7 +37,7 @@ Every machine runs `hopd`, a Rust daemon that owns everything that crosses betwe
 | `hop-codec` | `Frame`, the changed-tile encoder, `Picture` (decoded tiles), the wire `Tile` | Pure |
 | `hop` | `hopd` and the `hop` CLI: sessions, peers, outbox/inbox workers, notifier, control socket, frame socket, pixels and input channels, metrics | Orchestration |
 
-Later: `hop-viewer` (Linux viewer), `macos/` (Swift package).
+Later: `hop-viewer` (Linux viewer). The macOS side is `macos/`, a Swift package (see "macOS app").
 
 ## Changed-tile codec (M1, lossless)
 
@@ -78,6 +78,14 @@ Viewer:
 - A slow viewer is never queued for: hopd keeps the newest decoded picture and, once the viewer has read the last batch, sends every tile that changed since the picture that viewer last got.
 - Input-to-photon latency: send `Input` with a fresh marker, note the time on your own clock, and stop the clock at the first `Tiles` whose `echoes_marker` is that marker. hopd records the same as `input_echoed` in its metrics.
 - Input with no link carrying input is discarded and recorded as `input_discarded`; `Link.input` tells the viewer beforehand.
+
+Input values, the same on every platform, so a viewer never needs to know what the host runs:
+
+- Move: `x`, `y` are absolute pixels in the host's frame, the `width` x `height` of the `Tiles` the viewer paints, origin top left. The host maps them onto its display and clamps them inside it.
+- Button: 1 left, 2 right, 3 middle, 4 back, 5 forward.
+- Scroll: `dx`, `dy` in frame pixels; positive `dy` moves the view toward the end of the document (wheel turned toward the user without natural scrolling), positive `dx` toward the right. A notched wheel click is 40 pixels.
+- Key: `code` is the USB HID usage on the keyboard page (0x07), for example 0x04 for A, 0x28 Return, 0xE0 to 0xE7 the modifier keys themselves. `modifiers` is a bit set of what is held after this event: 1 shift, 2 control, 4 alt or option, 8 super or command, 16 caps lock. Each platform translates HID to its own codes (macOS virtual key codes, Linux evdev) at its edge.
+- The viewer's own shortcuts (back, ⌃⌥⌘B or Ctrl+Alt+Super+B) are caught locally and never sent; a key held when the viewer loses focus is sent up so nothing stays stuck on the host.
 
 Channels behind the socket: a link builds its pixel sender only when `Agreed` allows pixels out, its pixel inbox only when pixels in, its input sender only when input out, and its input inbox only when input in. A message for a missing one closes the link as a protocol violation.
 
