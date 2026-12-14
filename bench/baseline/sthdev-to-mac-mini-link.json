@@ -1,0 +1,130 @@
+{
+  "schema": "screen-hop-bench/1",
+  "machine": "sthdev",
+  "peer": "mac-mini",
+  "transport": "lan",
+  "commit": "1f3fa61c41a41963b8ec728c1d8448c42ec48f80",
+  "notes": {
+    "host_machine": "STHDEV",
+    "scenario": "real link, STHDEV viewing the Mac mini, installed user services",
+    "thunderbolt": "no thunderbolt-net interface on STHDEV and bridge0 members inactive on the Mac mini: cable not connected",
+    "waiting": "Mac mini capture needs Screen Recording, input needs Accessibility, notifications need the menu grant (desk-check.sh on Monday)"
+  },
+  "started_at_millis": 1797248485349,
+  "seconds_per_run": 10.0,
+  "runs": 3,
+  "frame": null,
+  "measurements": {
+    "input_to_photon_ms": {
+      "status": "waiting",
+      "reason": "no marked input was echoed: the link does not carry input from here, or the host does not inject it yet (macOS needs Accessibility)"
+    },
+    "frame_rate_fps": {
+      "status": "waiting",
+      "reason": "the source never changed the whole screen twice: show hop-pattern --scroll (or other full-screen motion) on the host"
+    },
+    "text_sharpness": {
+      "ssim": {
+        "status": "waiting",
+        "reason": "the reference text pattern was not on the source screen: run hop-pattern on the host"
+      },
+      "psnr_db": {
+        "status": "waiting",
+        "reason": "the reference text pattern was not on the source screen: run hop-pattern on the host"
+      },
+      "mean_squared_error": {
+        "status": "waiting",
+        "reason": "the reference text pattern was not on the source screen: run hop-pattern on the host"
+      }
+    },
+    "click_to_screen_ms": {
+      "status": "waiting",
+      "reason": "no view was opened during the run: pass --open-view, or click a wake-up at the desk"
+    },
+    "back_ms": {
+      "status": "waiting",
+      "reason": "no back action during the run: press Ctrl+Alt+Super+B (or ⌃⌥⌘B) in the viewer at the desk"
+    },
+    "cpu_percent": {
+      "hop-host": {
+        "status": "measured",
+        "median": 5.592,
+        "min": 3.994,
+        "max": 7.286,
+        "spread": 3.292,
+        "per_run": [
+          7.286,
+          5.592,
+          3.994
+        ],
+        "samples": 3
+      },
+      "hopd": {
+        "status": "measured",
+        "median": 19.87,
+        "min": 17.973,
+        "max": 22.057,
+        "spread": 4.084,
+        "per_run": [
+          22.057,
+          19.87,
+          17.973
+        ],
+        "samples": 3
+      }
+    },
+    "gpu_percent": {
+      "status": "measured",
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "spread": 0.0,
+      "per_run": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "samples": 3
+    }
+  },
+  "supporting": {
+    "hopd_input_echoed_ms": {
+      "status": "waiting",
+      "reason": "hopd recorded no input_echoed for this peer"
+    },
+    "viewer_presented_fps": {
+      "status": "waiting",
+      "reason": "no viewer reported view_rate for this peer"
+    },
+    "batches_per_second": {
+      "status": "waiting",
+      "reason": "fewer than two tile batches arrived after the first picture"
+    },
+    "link_round_trip_ms": {
+      "status": "measured",
+      "median": 0.506,
+      "min": 0.418,
+      "max": 0.528,
+      "spread": 0.11,
+      "per_run": [
+        0.418,
+        0.506,
+        0.528
+      ],
+      "samples": 7
+    },
+    "wake_enqueue_to_ack_ms": {
+      "status": "measured",
+      "median": 16.0,
+      "min": 15.0,
+      "max": 20.0,
+      "spread": 5.0,
+      "per_run": [
+        20.0,
+        16.0,
+        15.0
+      ],
+      "samples": 3
+    }
+  }
+}

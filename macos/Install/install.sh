@@ -77,10 +77,16 @@ plutil -lint "$agents/vip.sthloc.screen-hop.hopd.plist" "$agents/vip.sthloc.scre
 
 if [ "$launchd" = yes ]; then
   domain="gui/$(id -u)"
-  launchctl bootout "$domain/vip.sthloc.screen-hop.app" 2>/dev/null || true
-  launchctl bootout "$domain/vip.sthloc.screen-hop.hopd" 2>/dev/null || true
-  launchctl bootstrap "$domain" "$agents/vip.sthloc.screen-hop.hopd.plist"
-  launchctl bootstrap "$domain" "$agents/vip.sthloc.screen-hop.app.plist"
+  restart_agent() {
+    launchctl bootout "$domain/$1" 2>/dev/null || true
+    for _ in $(seq 50); do
+      launchctl print "$domain/$1" >/dev/null 2>&1 || break
+      sleep 0.2
+    done
+    launchctl bootstrap "$domain" "$agents/$1.plist"
+  }
+  restart_agent vip.sthloc.screen-hop.hopd
+  restart_agent vip.sthloc.screen-hop.app
   echo "hopd and ScreenHop started as user agents"
 else
   echo "launchd agents written to $agents but not loaded (--no-launchd)"

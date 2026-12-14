@@ -1,0 +1,230 @@
+{
+  "schema": "screen-hop-bench/1",
+  "machine": "beta",
+  "peer": "alpha",
+  "transport": "loopback",
+  "commit": "1f3fa61c41a41963b8ec728c1d8448c42ec48f80",
+  "notes": {
+    "click_to_screen": "view request with reason click sent straight to hop-viewer (no notification click)",
+    "host_machine": "STHDEV",
+    "scenario": "headless pair on one machine: two headless sway (pixman) 1920x1080, hop-pattern --scroll on the host side",
+    "transport": "loopback 127.0.0.1 between two isolated hopd"
+  },
+  "started_at_millis": 1797248452325,
+  "seconds_per_run": 10.0,
+  "runs": 3,
+  "frame": {
+    "width": 1920,
+    "height": 1080
+  },
+  "measurements": {
+    "input_to_photon_ms": {
+      "status": "measured",
+      "median": 25.209,
+      "min": 24.729,
+      "max": 25.387,
+      "spread": 0.658,
+      "per_run": [
+        25.209,
+        24.729,
+        25.387
+      ],
+      "samples": 117
+    },
+    "frame_rate_fps": {
+      "status": "measured",
+      "median": 58.758,
+      "min": 57.776,
+      "max": 59.433,
+      "spread": 1.657,
+      "per_run": [
+        57.776,
+        59.433,
+        58.758
+      ],
+      "samples": 3
+    },
+    "text_sharpness": {
+      "ssim": {
+        "status": "measured",
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "spread": 0.0,
+        "per_run": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "samples": 3
+      },
+      "psnr_db": {
+        "status": "lossless"
+      },
+      "mean_squared_error": {
+        "status": "measured",
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "spread": 0.0,
+        "per_run": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "samples": 3
+      }
+    },
+    "click_to_screen_ms": {
+      "status": "measured",
+      "median": 33.227,
+      "min": 19.093,
+      "max": 45.041,
+      "spread": 25.948,
+      "per_run": [
+        45.041,
+        19.093,
+        33.227
+      ],
+      "samples": 3
+    },
+    "back_ms": {
+      "status": "waiting",
+      "reason": "no back action during the run: press Ctrl+Alt+Super+B (or ⌃⌥⌘B) in the viewer at the desk"
+    },
+    "cpu_percent": {
+      "hop-host": {
+        "status": "measured",
+        "median": 21.759,
+        "min": 21.019,
+        "max": 22.287,
+        "spread": 1.268,
+        "per_run": [
+          21.759,
+          21.019,
+          22.287
+        ],
+        "samples": 3
+      },
+      "hop-viewer": {
+        "status": "measured",
+        "median": 103.642,
+        "min": 103.087,
+        "max": 105.62,
+        "spread": 2.533,
+        "per_run": [
+          103.087,
+          103.642,
+          105.62
+        ],
+        "samples": 3
+      },
+      "hopd-host-side": {
+        "status": "measured",
+        "median": 162.791,
+        "min": 159.466,
+        "max": 163.405,
+        "spread": 3.939,
+        "per_run": [
+          159.466,
+          163.405,
+          162.791
+        ],
+        "samples": 3
+      },
+      "hopd-viewer-side": {
+        "status": "measured",
+        "median": 121.077,
+        "min": 117.399,
+        "max": 121.512,
+        "spread": 4.112,
+        "per_run": [
+          117.399,
+          121.077,
+          121.512
+        ],
+        "samples": 3
+      }
+    },
+    "gpu_percent": {
+      "status": "measured",
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "spread": 0.0,
+      "per_run": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "samples": 3
+    }
+  },
+  "supporting": {
+    "hopd_input_echoed_ms": {
+      "status": "measured",
+      "median": 19.222,
+      "min": 18.059,
+      "max": 19.805,
+      "spread": 1.746,
+      "per_run": [
+        18.059,
+        19.222,
+        19.805
+      ],
+      "samples": 117
+    },
+    "viewer_presented_fps": {
+      "status": "measured",
+      "median": 56.63,
+      "min": 56.352,
+      "max": 58.228,
+      "spread": 1.875,
+      "per_run": [
+        56.352,
+        58.228,
+        56.63
+      ],
+      "samples": 6
+    },
+    "batches_per_second": {
+      "status": "measured",
+      "median": 58.758,
+      "min": 57.776,
+      "max": 59.433,
+      "spread": 1.657,
+      "per_run": [
+        57.776,
+        59.433,
+        58.758
+      ],
+      "samples": 3
+    },
+    "link_round_trip_ms": {
+      "status": "measured",
+      "median": 0.551,
+      "min": 0.237,
+      "max": 0.871,
+      "spread": 0.635,
+      "per_run": [
+        0.871,
+        0.237,
+        0.551
+      ],
+      "samples": 6
+    },
+    "wake_enqueue_to_ack_ms": {
+      "status": "measured",
+      "median": 29.0,
+      "min": 28.0,
+      "max": 50.0,
+      "spread": 22.0,
+      "per_run": [
+        50.0,
+        29.0,
+        28.0
+      ],
+      "samples": 3
+    }
+  }
+}
