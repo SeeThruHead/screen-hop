@@ -87,6 +87,7 @@ public final class ViewerSession: NSObject, NSWindowDelegate {
     state.replace { $0.with(openedAtMicros: openedAtMicros, pictured: false) }
     let window = self.window ?? makeWindow()
     self.window = window
+    NSApp.unhide(nil)
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
     if !window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
@@ -100,18 +101,25 @@ public final class ViewerSession: NSObject, NSWindowDelegate {
   public func back() {
     releaseHeld()
     let started = HostClock.nowMicros()
-    guard let previous, !previous.isTerminated else {
+    let previousApp = PreviousApp.of(previous)
+    let steps = BackPlan.steps(previous: previousApp)
+    steps.forEach { perform($0, startedAt: started) }
+    report(.log("back from \(peer): previous \(previous?.localizedName ?? "nothing") was \(previousApp), steps \(steps)"))
+    guard !steps.contains(.activatePrevious) else { return }
+    report(.back(backMicros: HostClock.nowMicros() - started, returned: previousApp == .active))
+  }
+
+  private func perform(_ step: BackStep, startedAt: UInt64) {
+    switch step {
+    case .leaveViewer:
       NSApp.hide(nil)
-      report(.back(backMicros: HostClock.nowMicros() - started, returned: false))
-      return
+    case .activatePrevious:
+      previous.map { app in
+        watchActivation(of: app, startedAt: startedAt)
+        NSApp.yieldActivation(to: app)
+        app.activate()
+      }
     }
-    guard !previous.isActive else {
-      report(.back(backMicros: HostClock.nowMicros() - started, returned: true))
-      return
-    }
-    watchActivation(of: previous, startedAt: started)
-    NSApp.yieldActivation(to: previous)
-    previous.activate()
   }
 
   public func close() {
