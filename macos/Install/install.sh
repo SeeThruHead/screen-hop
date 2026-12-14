@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: install.sh [--name work-mac] [--mac-mini-key KEY] [--sthdev-key KEY] [--prefix DIR] [--no-launchd]"
+usage="usage: install.sh [--name work-mac] [--mac-mini-key KEY] [--sthdev-key KEY] [--prefix DIR] [--no-launchd] [--home] [--host]"
 name=work-mac
 mac_mini_key=
 sthdev_key=
 prefix=$HOME
 launchd=yes
-notifier=silent
-app_arguments=("--host" "--no-notifications")
+role=work
+host=no
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -17,9 +17,23 @@ while [ $# -gt 0 ]; do
   --sthdev-key) sthdev_key=$2; shift 2 ;;
   --prefix) prefix=$2; shift 2 ;;
   --no-launchd) launchd=no; shift ;;
+  --home) role=home; shift ;;
+  --host) host=yes; shift ;;
   *) echo "$usage" >&2; exit 2 ;;
   esac
 done
+
+case $role in
+work)
+  notifier=silent
+  app_arguments=("--host" "--no-notifications")
+  ;;
+home)
+  notifier=app
+  app_arguments=()
+  [ "$host" = yes ] && app_arguments=("--host")
+  ;;
+esac
 
 here=$(cd "$(dirname "$0")" && pwd)
 bin="$prefix/.local/bin"
@@ -39,7 +53,9 @@ hop() { "$bin/hop" --config-dir "$config" --state-dir "$state" "$@"; }
 
 [ -f "$config/identity.json" ] || hop init --name "$name"
 
-if [ -n "$mac_mini_key" ] && [ -n "$sthdev_key" ]; then
+if [ "$role" = home ]; then
+  echo "home install: policy left as it is in $config/policy.yaml"
+elif [ -n "$mac_mini_key" ] && [ -n "$sthdev_key" ]; then
   [ -f "$config/policy.yaml" ] && cp "$config/policy.yaml" "$config/policy.yaml.before-install"
   sed -e "s|__MAC_MINI_KEY__|$mac_mini_key|" -e "s|__STHDEV_KEY__|$sthdev_key|" \
     "$here/policy.work-mac.yaml" >"$config/policy.yaml"
@@ -52,7 +68,8 @@ fi
 render() {
   sed -e "s|__HOME__|$prefix|g" -e "s|__NOTIFIER__|$notifier|g" "$1"
 }
-app_argument_lines=$(printf '    <string>%s</string>\n' "${app_arguments[@]}")
+app_argument_lines=
+[ ${#app_arguments[@]} -gt 0 ] && app_argument_lines=$(printf '    <string>%s</string>\n' "${app_arguments[@]}")
 render "$here/launchd/hopd.plist" >"$agents/vip.sthloc.screen-hop.hopd.plist"
 app_plist=$(render "$here/launchd/app.plist")
 printf '%s\n' "${app_plist/__APP_ARGUMENTS__/$app_argument_lines}" >"$agents/vip.sthloc.screen-hop.app.plist"
@@ -70,5 +87,5 @@ else
 fi
 
 echo
-echo "paste this line into the home machines' policy.yaml under machines:"
+echo "paste this line into the other machines' policy.yaml under machines:"
 hop pair

@@ -4,7 +4,7 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-ExecStart=%h/.cargo/bin/hopd --notifier desktop
+ExecStart=%h/.local/bin/hopd --notifier desktop
 Restart=on-failure
 RestartSec=2
 

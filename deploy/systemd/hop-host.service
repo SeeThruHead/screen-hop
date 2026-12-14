@@ -6,7 +6,7 @@ Wants=hopd.service
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=%h/.cargo/bin/hop-host
+ExecStart=%h/.local/bin/hop-host
 Restart=on-failure
 RestartSec=10
 
