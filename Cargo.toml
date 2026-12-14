@@ -1,13 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/policy", "crates/wakeup"]
+members = ["crates/policy", "crates/wakeup", "crates/proto"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://gitea.sthloc.vip/sth/screen-hop"
-rust-version = "1.90"
 
 [workspace.dependencies]
 hop-policy = { path = "crates/policy" }

@@ -1,0 +1,148 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use futures::{SinkExt, StreamExt};
+use hop_policy::{Channel, ChannelSet, MachineName, Offer};
+use hop_proto::{
+    Flow, Hello, Identity, Message, MonoMicros, PROTOCOL_VERSION, PixelFrame, Role, Tile,
+    TileEncoding, decode, encode, secure,
+};
+use hop_wakeup::{UnixMillis, WakeId, WakeText, Wakeup};
+use proptest::prelude::*;
+
+fn hello() -> Message {
+    Message::Hello(Hello {
+        protocol: PROTOCOL_VERSION,
+        name: MachineName::parse("sthdev").unwrap(),
+        offer: Offer {
+            send: ChannelSet::all(),
+            receive: [Channel::Pixels].into_iter().collect(),
+        },
+        candidates: vec!["192.168.0.10:49380".to_owned()],
+    })
+}
+
+fn big_frame(bytes: usize) -> Message {
+    Message::PixelFrame(PixelFrame {
+        seq: 9,
+        captured_at: MonoMicros(1),
+        encoded_at: MonoMicros(2),
+        echoes_marker: Some(77),
+        width: 5120,
+        height: 2880,
+        tiles: vec![Tile {
+            column: 3,
+            row: 4,
+            encoding: TileEncoding::Raw((0..bytes).map(|i| (i % 251) as u8).collect()),
+        }],
+    })
+}
+
+async fn connected_pair() -> (hop_proto::Session, hop_proto::Session, Identity, Identity) {
+    let a = Identity::generate().unwrap();
+    let b = Identity::generate().unwrap();
+    let (left, right) = tokio::io::duplex(1 << 16);
+    let a_key = Identity::from_parts(*a.private_bytes(), a.public());
+    let b_key = Identity::from_parts(*b.private_bytes(), b.public());
+    let (left, right) = tokio::join!(
+        secure(left, &a_key, Role::Initiator),
+        secure(right, &b_key, Role::Responder)
+    );
+    (left.unwrap(), right.unwrap(), a, b)
+}
+
+#[tokio::test]
+async fn both_ends_learn_each_others_pinned_key() {
+    let (left, right, a, b) = connected_pair().await;
+    assert_eq!(left.remote, b.public());
+    assert_eq!(right.remote, a.public());
+    assert_eq!(left.handshake_hash, right.handshake_hash);
+}
+
+#[tokio::test]
+async fn messages_cross_in_order_including_ones_larger_than_a_noise_record() {
+    let (mut left, mut right, _, _) = connected_pair().await;
+    let sent = vec![hello(), big_frame(3 * 65535 + 17), Message::Bye];
+    let sender = async {
+        futures::stream::iter(sent.clone().into_iter().map(Ok))
+            .forward(&mut left.outgoing)
+            .await
+            .unwrap();
+    };
+    let receiver = async { (&mut right.incoming).take(3).collect::<Vec<_>>().await };
+    let ((), received) = tokio::join!(sender, receiver);
+    let received: Vec<Message> = received.into_iter().map(Result::unwrap).collect();
+    assert_eq!(received, sent);
+}
+
+#[tokio::test]
+async fn a_closed_connection_ends_the_stream_cleanly() {
+    let (left, mut right, _, _) = connected_pair().await;
+    drop(left);
+    assert!(right.incoming.next().await.is_none());
+}
+
+#[tokio::test]
+async fn replies_flow_back_on_the_same_session() {
+    let (mut left, mut right, _, _) = connected_pair().await;
+    left.outgoing.send(Message::Bye).await.unwrap();
+    assert_eq!(right.incoming.next().await.unwrap().unwrap(), Message::Bye);
+    right.outgoing.send(hello()).await.unwrap();
+    assert_eq!(left.incoming.next().await.unwrap().unwrap(), hello());
+}
+
+#[test]
+fn every_message_says_which_channel_carries_it() {
+    let wakeup = Wakeup {
+        id: WakeId::random(),
+        text: WakeText::parse("hi").unwrap(),
+        created_at: UnixMillis(1),
+    };
+    assert_eq!(
+        Message::Wakeup(wakeup).flow(),
+        Flow::Forward(Channel::Wakeup)
+    );
+    assert_eq!(big_frame(1).flow(), Flow::Forward(Channel::Pixels));
+    assert_eq!(hello().flow(), Flow::Control);
+}
+
+#[test]
+fn wire_bytes_of_a_bye_never_change() {
+    assert_eq!(encode(&Message::Bye).unwrap(), vec![7]);
+    assert_eq!(decode(&[7]).unwrap(), Message::Bye);
+}
+
+#[test]
+fn an_oversized_wakeup_on_the_wire_is_refused() {
+    let id = WakeId::random();
+    let honest = Message::Wakeup(Wakeup {
+        id,
+        text: WakeText::parse("x").unwrap(),
+        created_at: UnixMillis(5),
+    });
+    let bytes = encode(&honest).unwrap();
+    let text_at = bytes.iter().position(|b| *b == b'x').unwrap();
+    let forged: Vec<u8> = bytes[..text_at - 1]
+        .iter()
+        .copied()
+        .chain([0xE9, 0x07])
+        .chain(std::iter::repeat_n(b'x', 1001))
+        .chain(bytes[text_at + 1..].iter().copied())
+        .collect();
+    assert!(decode(&forged).is_err());
+}
+
+proptest! {
+    #[test]
+    fn frames_round_trip_through_the_codec(seq in any::<u64>(), marker in any::<Option<u64>>(), raw in proptest::collection::vec(any::<u8>(), 0..4096)) {
+        let frame = Message::PixelFrame(PixelFrame {
+            seq,
+            captured_at: MonoMicros(seq / 2),
+            encoded_at: MonoMicros(seq / 3),
+            echoes_marker: marker,
+            width: 1,
+            height: 1,
+            tiles: vec![Tile { column: 0, row: 0, encoding: TileEncoding::Lz4(raw) }],
+        });
+        prop_assert_eq!(decode(&encode(&frame).unwrap()).unwrap(), frame);
+    }
+}
