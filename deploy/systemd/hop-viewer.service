@@ -1,0 +1,13 @@
+[Unit]
+Description=screen-hop viewer launcher: brings another machine's screen up on request
+PartOf=graphical-session.target
+After=graphical-session.target hopd.service
+Wants=hopd.service
+
+[Service]
+ExecStart=%h/.cargo/bin/hop-viewer serve
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

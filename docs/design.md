@@ -22,7 +22,7 @@ Every machine runs `hopd`, a Rust daemon that owns everything that crosses betwe
 ```
 
 - macOS: a Swift app does ScreenCaptureKit capture (with a virtual display), CGEvent input injection, the viewer window and UserNotifications. It talks to hopd over a local Unix socket: control as JSON lines, frames as length-prefixed tile batches. A local socket rather than an FFI static library keeps the Swift app and the daemon on separate lifecycles: the permissions (Screen Recording, Accessibility) attach to the signed app bundle, the daemon stays headless and restartable, a crash in either does not take down the other, and the Linux viewer speaks the same local protocol. If measured frame copies across the socket cost too much, frames move to shared memory (IOSurface on macOS, memfd on Linux) with only handles on the socket. The Swift ticket confirms this choice with numbers in its commit message.
-- Linux: the viewer (Rust, Wayland), notifications (notify-send with actions now, a native D-Bus client later) and capture for STHDEV as a host (PipeWire screencast portal) are Rust.
+- Linux: the viewer, the host and the notifier are Rust (see "Linux pieces").
 - No Effect/Bun piece is planned; nothing here is worth a second runtime.
 
 ## Crates
@@ -37,7 +37,9 @@ Every machine runs `hopd`, a Rust daemon that owns everything that crosses betwe
 | `hop-codec` | `Frame`, the changed-tile encoder, `Picture` (decoded tiles), the wire `Tile` | Pure |
 | `hop` | `hopd` and the `hop` CLI: sessions, peers, outbox/inbox workers, notifier, control socket, frame socket, pixels and input channels, metrics | Orchestration |
 
-Later: `hop-viewer` (Linux viewer). The macOS side is `macos/`, a Swift package (see "macOS app").
+| `hop-linux` | `hop-viewer` (Wayland viewer and its launcher), `hop-host` (screencopy capture and virtual input), `hop-pattern` (a fixed test and bench picture); builds to stubs off Linux | Pure canvas, layout, keys, seat; Wayland at the edge |
+
+The macOS side is `macos/`, a Swift package (see "macOS app").
 
 ## Changed-tile codec (M1, lossless)
 
@@ -88,6 +90,28 @@ Input values, the same on every platform, so a viewer never needs to know what t
 - The viewer's own shortcuts (back, ⌃⌥⌘B or Ctrl+Alt+Super+B) are caught locally and never sent; a key held when the viewer loses focus is sent up so nothing stays stuck on the host.
 
 Channels behind the socket: a link builds its pixel sender only when `Agreed` allows pixels out, its pixel inbox only when pixels in, its input sender only when input out, and its input inbox only when input in. A message for a missing one closes the link as a protocol violation.
+
+## Linux pieces
+
+All three are plain Wayland clients on `wayland-client`'s pure Rust backend (no C libraries at build time) and talk to hopd only through `frames.sock`, `hopd.sock` and `viewer.sock`.
+
+Viewer (`hop-viewer`):
+
+- `hop-viewer serve` is the launcher: it owns `$STATE/viewer.sock` (JSON lines, `{"peer","requested_at_micros","reason":"click"|"command"}` answered by `{"accepted":bool}`) and keeps one view per peer attached to `frames.sock` as a viewer, so coming back to a screen already shown is a workspace switch, not a reconnect. `--warm <peer>` attaches before anything is shown. `hop-viewer show <peer>` asks a running launcher, or becomes one.
+- Drawing is `wl_shm` with damage, no GPU. The tiles arrive decoded, and at 1:1 there is nothing to scale, so a GPU path would only add an upload and a swapchain frame. Two buffers per window; each repaint writes only what changed since that buffer was last written (a damage log by generation) and hands the compositor exact `damage_buffer` rectangles, paced by frame callbacks. A slow present never queues pictures: tiles keep landing on one canvas and the next frame callback paints whatever is newest.
+- HiDPI: `wp_fractional_scale_v1` plus `wp_viewporter` (or the integer `preferred_buffer_scale`), and the buffer is always the window's size in physical pixels, so a picture the size of the view lands pixel for pixel. A smaller picture is centred on black; a larger one is shown 1:1 and pans with the pointer (offset = overflow × pointer position / view size), never scaled.
+- Input: `zwp_keyboard_shortcuts_inhibit` while the window has focus, so Super shortcuts reach the remote; keys go out as HID usages from the evdev codes `wl_keyboard` already reports (no xkb in the viewer). Presses and every 30th pointer move carry a fresh marker. The seat is a pure state machine (`Seat::step(event) -> (Seat, actions)`): it catches Ctrl+Alt+Super+B and its release, sends a release for every held key when focus leaves, and turns a click on the Back button subsurface into Back.
+- Hyprland: the window has app id `screen-hop` and title `screen-hop <peer>`, and comes forward on the workspace `name:screen-hop`.
+
+Host (`hop-host`):
+
+- Capture is `zwlr_screencopy_manager_v1` into a `wl_shm` buffer. The ScreenCast portal was the other choice; it needs a consent dialog per session (or restore tokens), PipeWire's C library and its bindgen, and one more process between the compositor and hopd. Screencopy is a direct, pure-Rust request that Hyprland and every wlroots compositor serve (xdg-desktop-portal-hyprland itself is built on it), it runs inside a headless test compositor, and `copy_with_damage` makes the compositor wait for a change, so a still screen costs nothing.
+- Frames go out latest-only: a writer thread takes the newest captured frame from a one-slot box, so capture never waits on the socket.
+- Input is injected with `zwlr_virtual_pointer_v1` (absolute motion with the frame as extent, on the captured output) and `zwp_virtual_keyboard_v1`, keyed with the seat's own keymap (or `xkbcli compile-keymap` when the seat has no keyboard yet). uinput would need root or a udev rule and would type into whatever session owns the console, including a test's; the virtual protocols stay inside the compositor that is being shown. Neither device exists until hopd hands the host its first input, and hopd only does that when a link agreed input inbound.
+- Markers: after injecting a marked input the host does a Wayland round trip (the compositor has applied it), then takes the next frame with a plain `copy` rather than waiting for damage, so the echo comes back even when the input changed nothing on screen.
+- `--output <name>` picks the output; `--cursor` paints the cursor into frames (off by default, since viewers draw their own).
+
+Units for all three are in `deploy/systemd/` (user units bound to `graphical-session.target`); they are not installed by anything yet.
 
 ## Policy
 
@@ -184,9 +208,9 @@ Discovery: Thunderbolt Bridge and USB links get self-assigned addresses that cha
 1. Sender: `hop wake [--to machine] "Work Mac is waiting for you to solve a CAPTCHA"`. `WakeText::parse` enforces 1 to 1000 characters, at most 8 lines, plain text. In one SQLite transaction the store computes the rate limit (one per 10 s, burst 5) from the outbox's own rows and inserts one row per recipient with one `WakeId`. Then the CLI pokes hopd.
 2. hopd sends `Wakeup` on the recipient's link, if `wakeup` is agreed outbound; otherwise the row waits. Rows retry with backoff (1 s doubling to 30 s) until acked, and become due at once when the peer's link comes up.
 3. Receiver: decoding re-runs `WakeText::parse`; the inbox inserts by `(id, sender)` (duplicates are acked, not stored) after its own per-sender rate limit, then acks.
-4. The receiver's notifier shows unshown rows: Linux `notify-send` with a "Show <machine>" action; macOS the app's own UserNotifications notification.
-5. Clicking it marks the row clicked and brings the sender's screen up in the viewer.
-6. Back: before coming forward the viewer records what was in front (macOS `NSWorkspace.frontmostApplication`; Hyprland `hyprctl activewindow -j` and `activeworkspace -j`). Ctrl+Alt+Super+B (macOS ⌃⌥⌘B), caught locally and never forwarded, or the on-screen Back button, returns there (`activate()`; `hyprctl dispatch focuswindow address:<addr>` or `workspace <id>`).
+4. The receiver's notifier shows unshown rows: on Linux hopd itself calls `org.freedesktop.Notifications.Notify` over the session bus (zbus) with a "Show <machine>" action and waits for `ActionInvoked` or `NotificationClosed` for that id; macOS the app's own UserNotifications notification.
+5. Clicking it marks the row clicked (`wake_clicked`) and brings the sender's screen up in the viewer: on Linux hopd sends a view request (reason `click`) to `hop-viewer` on `viewer.sock`, starting `hop-viewer show` if nothing listens. `hop view <machine>` sends the same request by hand.
+6. Back: before coming forward the viewer records what was in front (macOS `NSWorkspace.frontmostApplication`; Hyprland `j/activewindow` and `j/activeworkspace` over its IPC socket, kept from before when the viewer itself is in front). Ctrl+Alt+Super+B (macOS ⌃⌥⌘B), caught locally and never forwarded, or the on-screen Back button, returns there (`activate()`; on Hyprland focus that window by address if `j/clients` still lists it, otherwise its workspace by id). Hyprland 0.56 with a Lua config takes `dispatch hl.dsp.focus({ window = "address:…" })`; when that answers `error`, the classic `focuswindow address:…` / `workspace <id>` is sent instead.
 
 ## Measurement
 
@@ -194,7 +218,7 @@ Performance is hill-climbed later with the autoresearch skill, keeping only chan
 
 - Every frame carries `captured_at` and `encoded_at`; every input event carries `sent_at` and an optional `marker`. The host paints the marker into the next frame and echoes it in `echoes_marker`, so the viewer measures input-to-photon latency from its own clock. `Ping`/`Pong` give round trip and clock offset.
 - Frames and input add `frame_sent` (capture to encode, encode time, tiles, bytes), `frame_received` (decode time), `frame_delivered` (receive to viewer), sampled every 30th `seq` so a long session does not fill the disk; `input_sent`, `input_delivered` for marked input; `input_echoed` (input to the frame that echoes its marker, viewer side, one clock); `input_discarded` always.
-- hopd writes typed timing events to `metrics.jsonl` (later also OTLP to the homelab Grafana stack): link up with handshake time, upgrades, round trips, wake sent, acked (enqueue to ack), received, shown (receive to show), clicked (show to click). Viewer and back action add `view_shown` and `back_done` with their durations.
+- hopd writes typed timing events to `metrics.jsonl` (later also OTLP to the homelab Grafana stack): link up with handshake time, upgrades, round trips, wake sent, acked (enqueue to ack), received, shown (receive to show), clicked (show to click). Viewer and back action add `view_shown` and `back_done` with their durations, `view_rate` (frames presented and tile batches applied over about 5 s) and `input_painted` (a marked input to the first presented frame that echoes it, viewer clock); viewers report all four to hopd over the control socket (`view_shown`, `back_done`, `view_rate`, `input_painted` requests) so they land in the same `metrics.jsonl`.
 - `hop bench --json` (ticketed) reports input-to-photon latency, frame rate at full resolution, text sharpness (SSIM and PSNR on a reference text pattern against the source), click-to-remote-screen time, back-action time, and CPU and GPU use from the OS, on the Mac mini and STHDEV pair.
 
 ## Bug classes removed by construction

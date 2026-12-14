@@ -1,0 +1,14 @@
+[Unit]
+Description=screen-hop host: shows this screen to machines the policy allows and takes their input
+PartOf=graphical-session.target
+After=graphical-session.target hopd.service
+Wants=hopd.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.cargo/bin/hop-host
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target
