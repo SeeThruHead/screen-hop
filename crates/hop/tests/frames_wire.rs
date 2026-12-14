@@ -209,3 +209,24 @@ fn a_demand_has_the_documented_bytes() {
         DaemonMessage::Demand { wanted: true }
     ));
 }
+
+#[test]
+fn a_version_2_capture_hello_has_the_documented_bytes() {
+    let hello = ClientMessage::Hello {
+        version: 2,
+        role: RoleRequest::Capture,
+    };
+    let golden = vec![0x01, 2, 0, 1, 0];
+    assert_eq!(hello.encode(), golden);
+    assert_eq!(ClientMessage::decode(&golden).unwrap(), hello);
+}
+
+#[test]
+fn a_version_2_welcome_has_the_documented_bytes() {
+    let welcome = DaemonMessage::Welcome {
+        version: 2,
+        tile_width: 128,
+        tile_height: 64,
+    };
+    assert_eq!(welcome.encode(), vec![0x81, 2, 0, 128, 0, 64, 0]);
+}

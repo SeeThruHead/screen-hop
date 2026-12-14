@@ -51,7 +51,12 @@ enum CaptureProbe {
     let synthetic = Synthetic(width: arguments.int("width", default: 5120), height: arguments.int("height", default: 2880))
     let echo = Guarded<Marker?>(nil)
     let sent = Guarded<UInt64>(0)
+    let framesWanted = Guarded(false)
     let attachment = Attachment(path: paths.frames, role: .capture) { event in
+      if let wanted = CaptureDemand.framesWanted(after: event) {
+        let changed = framesWanted.update { previous in (wanted, previous != wanted) }
+        if changed { Log.line("frames_wanted", ["wanted": wanted, "frames_sent": sent.read()]) }
+      }
       switch event {
       case .message(.input(let input)):
         Log.line("input", Log.describe(input.kind).merging(["marker": input.marker?.rawValue ?? 0]) { _, new in new })
@@ -59,7 +64,7 @@ enum CaptureProbe {
       case .message:
         return
       case .attached(let welcome):
-        Log.line("attached", ["role": "capture", "tile_width": welcome.tileWidth])
+        Log.line("attached", ["role": "capture", "tile_width": welcome.tileWidth, "version": welcome.version])
       case .refused(let reason):
         Log.line("refused", ["reason": reason])
       case .detached(let reason, let retry):
@@ -69,7 +74,7 @@ enum CaptureProbe {
     attachment.start()
     let queue = DispatchQueue(label: "probe.capture", qos: .userInteractive)
     let timer = Run.every(1 / arguments.double("fps", default: 60), on: queue) {
-      guard let connection = attachment.connection else { return }
+      guard framesWanted.read(), let connection = attachment.connection else { return }
       let seq = sent.read() + 1
       let pixels = synthetic.frame(seq)
       let header = FrameHeader(

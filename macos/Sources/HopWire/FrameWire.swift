@@ -1,7 +1,8 @@
 import Foundation
 
 public enum FrameWire {
-  public static let version: UInt16 = 1
+  public static let version: UInt16 = 2
+  public static let demandSince: UInt16 = 2
   public static let maxBodyBytes = 256 * 1024 * 1024
   public static let frameHeaderBytes = 37
   public static let tilesHeaderBytes = 38
@@ -15,6 +16,7 @@ public enum FrameWire {
     static let welcome: UInt8 = 0x81
     static let refused: UInt8 = 0x8F
     static let link: UInt8 = 0x90
+    static let demand: UInt8 = 0x91
     static let tiles: UInt8 = 0xA0
   }
 
@@ -30,6 +32,10 @@ public enum FrameWire {
 
   public static func enveloped(_ body: [UInt8]) -> [UInt8] {
     lengthPrefix(bodyBytes: body.count) + body
+  }
+
+  public static func framesWantedOnWelcome(version: UInt16) -> Bool {
+    version < demandSince
   }
 }
 
@@ -185,6 +191,7 @@ public enum DaemonMessage: Sendable {
   case link(LinkState)
   case tiles(TileBatch)
   case input(LocalInput)
+  case demand(wanted: Bool)
 
   public static func decode(_ body: [UInt8]) throws -> DaemonMessage {
     let reader = ByteReader(body)
@@ -200,6 +207,8 @@ public enum DaemonMessage: Sendable {
       return .tiles(try TilesCodec.decode(reader))
     case FrameWire.Tag.input:
       return .input(try InputCodec.decode(reader))
+    case FrameWire.Tag.demand:
+      return .demand(wanted: try reader.flag(1))
     case let other:
       throw WireError.unknownType(other)
     }

@@ -27,7 +27,8 @@ public enum CaptureError: Error, CustomStringConvertible {
 }
 
 public enum CaptureEvent: Sendable {
-  case started(display: CGDirectDisplayID, width: Int, height: Int)
+  case started(width: Int, height: Int)
+  case paused
   case stopped(String)
 }
 
@@ -37,8 +38,15 @@ struct Captured: @unchecked Sendable {
   let capturedAtMicros: UInt64
 }
 
+struct StreamSource: @unchecked Sendable {
+  let filter: SCContentFilter
+  let configuration: SCStreamConfiguration
+}
+
 public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
   public let target: CaptureTarget
+  public let geometry: DisplayGeometry
+  private let source: StreamSource
   private let attachment: Attachment
   private let ledger: Guarded<MarkerLedger>
   private let events: @Sendable (CaptureEvent) -> Void
@@ -46,16 +54,87 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
   private let sendQueue = DispatchQueue(label: "screen-hop.send", qos: .userInteractive)
   private let mailbox = Guarded(Mailbox<Captured>())
   private let seq = Guarded<UInt64>(0)
+  private let streamSwitch = Guarded(StreamSwitch.idle)
   private let running = Guarded<SCStream?>(nil)
 
-  public init(
-    target: CaptureTarget, attachment: Attachment, ledger: Guarded<MarkerLedger>,
-    events: @escaping @Sendable (CaptureEvent) -> Void
+  init(
+    target: CaptureTarget, geometry: DisplayGeometry, source: StreamSource, attachment: Attachment,
+    ledger: Guarded<MarkerLedger>, events: @escaping @Sendable (CaptureEvent) -> Void
   ) {
     self.target = target
+    self.geometry = geometry
+    self.source = source
     self.attachment = attachment
     self.ledger = ledger
     self.events = events
+  }
+
+  @MainActor
+  public static func prepare(
+    target: CaptureTarget, attachment: Attachment, ledger: Guarded<MarkerLedger>, showsCursor: Bool,
+    events: @escaping @Sendable (CaptureEvent) -> Void
+  ) async throws -> ScreenCapture {
+    let display = try display(for: target)
+    let screen = try await shareable(display, attemptsLeft: 60)
+    let size = pixelSize(of: display)
+    let source = StreamSource(
+      filter: SCContentFilter(display: screen, excludingWindows: []),
+      configuration: configuration(width: size.width, height: size.height, showsCursor: showsCursor))
+    let geometry = DisplayGeometry(frameWidth: size.width, frameHeight: size.height, bounds: CGDisplayBounds(display))
+    return ScreenCapture(
+      target: target, geometry: geometry, source: source, attachment: attachment, ledger: ledger, events: events)
+  }
+
+  public func follow(framesWanted: Bool) {
+    apply(.framesWanted(framesWanted))
+  }
+
+  private func apply(_ event: StreamEvent) {
+    guard let effect = streamSwitch.update({ $0.step(event) }) else { return }
+    perform(effect)
+  }
+
+  private func perform(_ effect: StreamEffect) {
+    switch effect {
+    case .start: startStream()
+    case .stop: stopStream()
+    }
+  }
+
+  private func startStream() {
+    let stream = SCStream(filter: source.filter, configuration: source.configuration, delegate: self)
+    switch Result(catching: { try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue) }) {
+    case .success:
+      running.replace { _ in stream }
+      stream.startCapture { error in self.started(stream, error: error) }
+    case .failure(let error):
+      events(.stopped("\(error)"))
+      apply(.failed)
+    }
+  }
+
+  private func started(_ stream: SCStream, error: Error?) {
+    guard let error else {
+      events(.started(width: geometry.frameWidth, height: geometry.frameHeight))
+      apply(.started)
+      return
+    }
+    forget(stream)
+    events(.stopped("\(error)"))
+    apply(.failed)
+  }
+
+  private func stopStream() {
+    guard let stream = running.update({ (nil, $0) }) else { return apply(.stopped) }
+    stream.stopCapture { _ in
+      self.events(.paused)
+      self.apply(.stopped)
+    }
+  }
+
+  @discardableResult
+  private func forget(_ stream: SCStream) -> Bool {
+    running.update { current in current === stream ? (nil, true) : (current, false) }
   }
 
   public static func display(for target: CaptureTarget) throws -> CGDirectDisplayID {
@@ -74,23 +153,8 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     return (mode?.pixelWidth ?? Int(CGDisplayPixelsWide(display)), mode?.pixelHeight ?? Int(CGDisplayPixelsHigh(display)))
   }
 
-  @MainActor
-  public func start(showsCursor: Bool) async throws -> DisplayGeometry {
-    let display = try ScreenCapture.display(for: target)
-    let screen = try await ScreenCapture.shareable(display, attemptsLeft: 60)
-    let size = ScreenCapture.pixelSize(of: display)
-    let stream = SCStream(
-      filter: SCContentFilter(display: screen, excludingWindows: []),
-      configuration: ScreenCapture.configuration(width: size.width, height: size.height, showsCursor: showsCursor),
-      delegate: self)
-    try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
-    try await stream.startCapture()
-    running.replace { _ in stream }
-    events(.started(display: display, width: size.width, height: size.height))
-    return DisplayGeometry(frameWidth: size.width, frameHeight: size.height, bounds: CGDisplayBounds(display))
-  }
-
   public func stop(releasingDisplay: Bool) {
+    streamSwitch.replace { _ in .idle }
     running.update { stream in (nil, stream) }?.stopCapture(completionHandler: nil)
     if releasingDisplay, case .virtual = target { hop_virtual_display_release() }
   }
@@ -116,8 +180,9 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
   }
 
   public func stream(_ stream: SCStream, didStopWithError error: Error) {
-    running.replace { _ in nil }
+    guard forget(stream) else { return }
     events(.stopped("\(error)"))
+    apply(.failed)
   }
 
   public func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {

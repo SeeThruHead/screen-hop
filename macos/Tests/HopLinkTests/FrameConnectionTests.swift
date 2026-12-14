@@ -61,6 +61,38 @@ func readBody(_ socket: UnixSocket) throws -> [UInt8] {
     #expect(received == input)
   }
 
+  @Test func aVersion2CaptureWantsFramesOnlyBetweenDemands() async throws {
+    let (client, daemon) = try UnixSocket.pair()
+    let served = Task.detached {
+      let hello = try readBody(daemon)
+      try daemon.write(FrameWire.enveloped([0x81, 2, 0, 128, 0, 64, 0]))
+      try daemon.write(FrameWire.enveloped([0x91, 1]))
+      try daemon.write(FrameWire.enveloped([0x91, 0]))
+      return hello
+    }
+    let connection = try FrameConnection.attach(client, role: .capture)
+    #expect(try await served.value == [0x01, 2, 0, 1, 0])
+    let events = [AttachmentEvent.attached(connection.welcome), .message(try connection.next()), .message(try connection.next())]
+    #expect(events.map(CaptureDemand.framesWanted(after:)) == [false, true, false])
+  }
+
+  @Test func aVersion1HopdIsSentFramesWithoutAsking() async throws {
+    let (client, daemon) = try UnixSocket.pair()
+    let served = Task.detached {
+      _ = try readBody(daemon)
+      try daemon.write(FrameWire.enveloped([0x81, 1, 0, 128, 0, 64, 0]))
+    }
+    let connection = try FrameConnection.attach(client, role: .capture)
+    try await served.value
+    #expect(CaptureDemand.framesWanted(after: .attached(connection.welcome)) == true)
+  }
+
+  @Test func losingHopdStopsWantingFramesAndOtherMessagesChangeNothing() {
+    #expect(CaptureDemand.framesWanted(after: .detached(reason: "gone", retryInSeconds: 0.25)) == false)
+    #expect(CaptureDemand.framesWanted(after: .refused("no pixels")) == false)
+    #expect(CaptureDemand.framesWanted(after: .message(.link(.down))) == nil)
+  }
+
   @Test func backoffDoublesUpToFiveSeconds() {
     #expect((0..<7).map(Backoff.delay(afterFailures:)) == [0.25, 0.5, 1, 2, 4, 5, 5])
   }

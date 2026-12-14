@@ -15,29 +15,35 @@ public final class ScreenHost: @unchecked Sendable {
     self.log = log
     let injector = self.injector
     let ledger = self.ledger
+    let capture = self.capture
     self.attachment = Attachment(path: paths.frames, role: .capture) { event in
+      if let wanted = CaptureDemand.framesWanted(after: event) { capture.read()?.follow(framesWanted: wanted) }
       ScreenHost.handle(event, injector: injector, ledger: ledger, log: log)
     }
   }
 
   @MainActor
   public func start(inputAgreedInbound: Bool) async throws {
-    attachment.start()
-    let capture = ScreenCapture(target: target, attachment: attachment, ledger: ledger) { [log] event in
+    let capture = try await ScreenCapture.prepare(
+      target: target, attachment: attachment, ledger: ledger, showsCursor: !inputAgreedInbound
+    ) { [log] event in
       log("capture \(event)")
     }
     self.capture.replace { _ in capture }
-    let geometry = try await capture.start(showsCursor: !inputAgreedInbound)
+    let geometry = capture.geometry
     let made = Injector.make(
       geometry: geometry, accessibilityTrusted: Injector.accessibilityTrusted, inputAgreedInbound: inputAgreedInbound)
     injector.replace { _ in made }
-    log("host capturing \(geometry.frameWidth)x\(geometry.frameHeight), input injection \(made == nil ? "off" : "on")")
+    attachment.start()
+    log(
+      "host ready on \(geometry.frameWidth)x\(geometry.frameHeight), capturing while hopd wants frames, input injection \(made == nil ? "off" : "on")"
+    )
   }
 
   public func stop() {
     injector.read()?.releaseAll()
-    capture.read()?.stop(releasingDisplay: true)
     attachment.stop()
+    capture.read()?.stop(releasingDisplay: true)
   }
 
   static func handle(
@@ -51,10 +57,12 @@ public final class ScreenHost: @unchecked Sendable {
       if let marker = input.marker {
         ledger.replace { $0.injected(marker, atMicros: HostClock.nowMicros()) }
       }
+    case .message(.demand(let wanted)):
+      log("hopd \(wanted ? "wants" : "no longer wants") frames")
     case .message:
       return
-    case .attached:
-      log("capture attached to hopd")
+    case .attached(let welcome):
+      log("capture attached to hopd (frame socket \(welcome.version))")
     case .refused(let reason):
       log("capture refused: \(reason)")
     case .detached(let reason, let retry):

@@ -6,12 +6,12 @@ func le<T: FixedWidthInteger>(_ value: T) -> [UInt8] { LittleEndian.bytes(value)
 
 @Suite struct GoldenBytes {
   @Test func aViewerHelloHasTheDocumentedBytes() {
-    let golden: [UInt8] = [0x01, 1, 0, 2, 8] + Array("work-mac".utf8)
+    let golden: [UInt8] = [0x01, 2, 0, 2, 8] + Array("work-mac".utf8)
     #expect(ClientMessage.hello(.viewer(peer: "work-mac")).encoded == golden)
   }
 
   @Test func aCaptureHelloHasNoName() {
-    #expect(ClientMessage.hello(.capture).encoded == [0x01, 1, 0, 1, 0])
+    #expect(ClientMessage.hello(.capture).encoded == [0x01, 2, 0, 1, 0])
   }
 
   @Test func aCaptureFrameHasTheDocumentedBytes() {
@@ -90,6 +90,27 @@ func le<T: FixedWidthInteger>(_ value: T) -> [UInt8] { LittleEndian.bytes(value)
       return
     }
     #expect(reason == "no")
+  }
+
+  @Test func aDemandHasTheDocumentedBytes() throws {
+    guard case .demand(let on) = try DaemonMessage.decode([0x91, 1]),
+      case .demand(let off) = try DaemonMessage.decode([0x91, 0])
+    else {
+      Issue.record("not demand")
+      return
+    }
+    #expect(on == true && off == false)
+    #expect(throws: WireError.truncated) { try DaemonMessage.decode([0x91]) }
+  }
+
+  @Test func onlyAVersion1HopdWantsFramesWithoutADemand() throws {
+    guard case .welcome(let version, _, _) = try DaemonMessage.decode([0x81, 2, 0, 128, 0, 64, 0]) else {
+      Issue.record("not welcome")
+      return
+    }
+    #expect(version == FrameWire.version)
+    #expect(FrameWire.framesWantedOnWelcome(version: 1))
+    #expect(!FrameWire.framesWantedOnWelcome(version: 2))
   }
 
   @Test func theEnvelopeIsALittleEndianLength() throws {
