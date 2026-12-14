@@ -34,6 +34,10 @@ impl Paths {
         self.state.join("frames.sock")
     }
 
+    pub fn viewer(&self) -> PathBuf {
+        self.state.join("viewer.sock")
+    }
+
     pub fn metrics(&self) -> PathBuf {
         self.state.join("metrics.jsonl")
     }

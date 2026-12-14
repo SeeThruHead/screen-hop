@@ -24,6 +24,10 @@ pub enum HopError {
     NoWakeupRecipients,
     #[error("hopd is not running (no socket at {0})")]
     DaemonDown(PathBuf),
+    #[error("the viewer is not running (no socket at {0})")]
+    ViewerDown(PathBuf),
+    #[error("cannot start hop-viewer: {0}")]
+    ViewerMissing(String),
     #[error("hopd sent an answer this version cannot read: {0}")]
     BadAnswer(String),
     #[error("cannot listen on {0}: {1}; pass --listen with a free address")]

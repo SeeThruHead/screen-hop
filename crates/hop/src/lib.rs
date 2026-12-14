@@ -15,3 +15,4 @@ pub mod paths;
 pub mod peers;
 pub mod pixels;
 pub mod session;
+pub mod view;

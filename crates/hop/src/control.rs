@@ -30,6 +30,17 @@ pub enum Request {
         back_micros: u64,
         returned: bool,
     },
+    ViewRate {
+        peer: String,
+        presented: u64,
+        batches: u64,
+        over_micros: u64,
+    },
+    InputPainted {
+        peer: String,
+        marker: u64,
+        input_to_paint_micros: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,6 +166,32 @@ fn reply_to(context: &Shared, request: Request) -> Answer {
             context.metrics.emit(Event::BackDone {
                 back_micros,
                 returned,
+            });
+            Answer::Recorded { known: true }
+        }
+        Request::ViewRate {
+            peer,
+            presented,
+            batches,
+            over_micros,
+        } => {
+            context.metrics.emit(Event::ViewRate {
+                peer,
+                presented,
+                batches,
+                over_micros,
+            });
+            Answer::Recorded { known: true }
+        }
+        Request::InputPainted {
+            peer,
+            marker,
+            input_to_paint_micros,
+        } => {
+            context.metrics.emit(Event::InputPainted {
+                peer,
+                marker,
+                input_to_paint_micros,
             });
             Answer::Recorded { known: true }
         }

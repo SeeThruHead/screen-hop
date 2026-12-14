@@ -11,6 +11,7 @@ use crate::daemon::load_policy;
 use crate::error::HopError;
 use crate::identity;
 use crate::paths::Paths;
+use crate::view::{self, ViewReason, ViewRequest};
 
 #[derive(Parser)]
 #[command(
@@ -48,6 +49,9 @@ enum Command {
     Inbox {
         #[arg(long)]
         json: bool,
+    },
+    View {
+        peer: String,
     },
 }
 
@@ -93,6 +97,7 @@ pub async fn run(cli: Cli) -> Result<(), HopError> {
         Command::Wake { to, text } => wake(&paths, &to, &text).await,
         Command::Status { json } => status(&paths, json).await,
         Command::Inbox { json } => inbox(&paths, json),
+        Command::View { peer } => view(&paths, &peer).await,
     }
 }
 
@@ -254,6 +259,11 @@ fn inbox(paths: &Paths, json: bool) -> Result<(), HopError> {
             .for_each(|entry| println!("{} from {}: {}", entry.id, entry.from, entry.text)),
     }
     Ok(())
+}
+
+async fn view(paths: &Paths, peer: &str) -> Result<(), HopError> {
+    let peer = MachineName::parse(peer)?;
+    view::show(paths, &ViewRequest::now(peer.as_str(), ViewReason::Command)).await
 }
 
 fn to_json<T: Serialize>(value: &T) -> Result<String, HopError> {

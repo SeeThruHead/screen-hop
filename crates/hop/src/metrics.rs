@@ -137,6 +137,17 @@ pub enum Event {
         back_micros: u64,
         returned: bool,
     },
+    ViewRate {
+        peer: String,
+        presented: u64,
+        batches: u64,
+        over_micros: u64,
+    },
+    InputPainted {
+        peer: String,
+        marker: u64,
+        input_to_paint_micros: u64,
+    },
 }
 
 #[derive(Serialize)]
