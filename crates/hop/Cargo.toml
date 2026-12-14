@@ -32,6 +32,7 @@ tokio-stream = { workspace = true, features = ["sync"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
+jsonschema = { version = "0.66.1", default-features = false }
 proptest.workspace = true
 tempfile.workspace = true
 

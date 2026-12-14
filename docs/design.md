@@ -35,9 +35,9 @@ Every machine runs `hopd`, a Rust daemon that owns everything that crosses betwe
 | `hop-transport` | Link kinds, candidate ranking, `Backend`, `dial_best`/`dial_faster` | Pure ranking, I/O at the edge |
 | `hop-store` | SQLite outbox and inbox | The only persistence |
 | `hop-codec` | `Frame`, the changed-tile encoder, `Picture` (decoded tiles), the wire `Tile` | Pure |
-| `hop` | `hopd` and the `hop` CLI: sessions, peers, outbox/inbox workers, notifier, control socket, frame socket, pixels and input channels, metrics | Orchestration |
+| `hop` | `hopd` and the `hop` CLI: sessions, peers, outbox/inbox workers, notifier, control socket, frame socket (with its blocking client and the tile `Canvas` every viewer paints), pixels and input channels, metrics, `hop bench` and its reference picture | Orchestration |
 
-| `hop-linux` | `hop-viewer` (Wayland viewer and its launcher), `hop-host` (screencopy capture and virtual input), `hop-pattern` (a fixed test and bench picture); builds to stubs off Linux | Pure canvas, layout, keys, seat; Wayland at the edge |
+| `hop-linux` | `hop-viewer` (Wayland viewer and its launcher), `hop-host` (screencopy capture and virtual input), `hop-pattern` (shows the bench's reference picture, still or `--scroll`ing one cell row a frame); builds to stubs off Linux | Pure layout, keys, seat; Wayland at the edge |
 
 The macOS side is `macos/`, a Swift package (see "macOS app").
 
@@ -111,7 +111,7 @@ Host (`hop-host`):
 - Markers: after injecting a marked input the host does a Wayland round trip (the compositor has applied it), then takes the next frame with a plain `copy` rather than waiting for damage, so the echo comes back even when the input changed nothing on screen.
 - `--output <name>` picks the output; `--cursor` paints the cursor into frames (off by default, since viewers draw their own).
 
-Units for all three are in `deploy/systemd/` (user units bound to `graphical-session.target`); they are not installed by anything yet.
+Units for all three are in `deploy/systemd/` (user units bound to `graphical-session.target`, binaries in `~/.local/bin`). `deploy/install-linux.sh [--host]` builds release binaries, installs them and the units, runs `hop init --name sthdev` if there is no identity, and enables hopd and the viewer launcher; `--host` also enables `hop-host`, for a machine whose policy shows its screen somewhere. Policy is never written by the script.
 
 ## Policy
 
@@ -219,7 +219,14 @@ Performance is hill-climbed later with the autoresearch skill, keeping only chan
 - Every frame carries `captured_at` and `encoded_at`; every input event carries `sent_at` and an optional `marker`. The host paints the marker into the next frame and echoes it in `echoes_marker`, so the viewer measures input-to-photon latency from its own clock. `Ping`/`Pong` give round trip and clock offset.
 - Frames and input add `frame_sent` (capture to encode, encode time, tiles, bytes), `frame_received` (decode time), `frame_delivered` (receive to viewer), sampled every 30th `seq` so a long session does not fill the disk; `input_sent`, `input_delivered` for marked input; `input_echoed` (input to the frame that echoes its marker, viewer side, one clock); `input_discarded` always.
 - hopd writes typed timing events to `metrics.jsonl` (later also OTLP to the homelab Grafana stack): link up with handshake time, upgrades, round trips, wake sent, acked (enqueue to ack), received, shown (receive to show), clicked (show to click). Viewer and back action add `view_shown` and `back_done` with their durations, `view_rate` (frames presented and tile batches applied over about 5 s) and `input_painted` (a marked input to the first presented frame that echoes it, viewer clock); viewers report all four to hopd over the control socket (`view_shown`, `back_done`, `view_rate`, `input_painted` requests) so they land in the same `metrics.jsonl`.
-- `hop bench --json` (ticketed) reports input-to-photon latency, frame rate at full resolution, text sharpness (SSIM and PSNR on a reference text pattern against the source), click-to-remote-screen time, back-action time, and CPU and GPU use from the OS, on the Mac mini and STHDEV pair.
+- `hop bench --peer <machine> --json` attaches to the local `frames.sock` as one more viewer of that peer, for `--runs` runs of `--seconds` each, and reports the six measurements in the shape of `bench/schema.json`:
+  - input to photon: a marked absolute move every `--marker-every-ms` (default 250) once the first picture is in, timed on the bench's own clock to the first `Tiles` echoing it (`--no-input` sends none, for a host whose screen is someone's live desktop);
+  - full-screen frame rate: tile batches covering at least 90% of the frame, per second after the first picture;
+  - text sharpness: SSIM (8x8 windows on luma) and PSNR on the final picture against the reference text pattern (`hop::bench::reference`, the picture `hop-pattern` shows), at whichever of its 8 scroll steps matches; a lossless link reports PSNR as `lossless`, a screen without the pattern reports it as waiting;
+  - click to remote screen: `view_shown` from the viewer, after a click-reason view request when `--open-view` is passed, otherwise only from real clicks during the run;
+  - back action: `back_done` events that returned to a window;
+  - CPU per `--process label=pid` (`/proc` on Linux, `ps` on macOS) and GPU busy (`gpu_busy_percent` on Linux, `ioreg` Device Utilization on macOS).
+  Each value is the median of its run's samples; the report gives the median of those run medians, their range (`spread`) and the per-run values, so two runs on one build agree when each median falls within the other's spread. Anything with no samples is `waiting` with the reason. `supporting` adds hopd's own `input_echoed`, the viewer's presented frame rate, batches per second, link round trip and wake-up enqueue to ack (`--wakes N` queues N wake-ups per run). `bench/headless-pair.sh` runs it on one Linux machine against two headless sway compositors and two isolated hopd; `bench/baseline/` holds the recorded baseline.
 
 ## Bug classes removed by construction
 
@@ -278,4 +285,4 @@ Wake-ups. hopd runs with `--notifier app` on macOS and leaves received rows unsh
 
 Socket cost, measured on the Mac mini: a whole 5K frame crosses a Unix socket in 4.8 ms (a memcpy of it takes 1.2 ms), and writing it into a running hopd takes 8.3 ms. That is under a third of a 60 Hz frame even when every pixel changes, so the socket stays; IOSurface handles are the upgrade if 5K at 120 Hz with full-screen changes is wanted.
 
-Install. `macos/Scripts/package-work-mac.sh` builds `screen-hop-work-mac.zip` (app, `hopd`, `hop`, user launchd agents, the work Mac policy template, `install.sh`, `INSTALL.md`). It installs into the user's home only; `INSTALL.md` lists the permissions to grant. Grants follow the code signature: `bundle.sh` signs with an Apple Development identity when the keychain has one, so grants survive rebuilds; an ad-hoc build must be granted again after each install.
+Install. `macos/Scripts/package-work-mac.sh` builds `screen-hop-work-mac.zip` (app, `hopd`, `hop`, user launchd agents, the work Mac policy template, `install.sh`, `INSTALL.md`). It installs into the user's home only; `INSTALL.md` lists the permissions to grant. Grants follow the code signature: `bundle.sh` signs with an Apple Development identity when the keychain has one, so grants survive rebuilds; an ad-hoc build must be granted again after each install. On the Mac mini, `macos/Scripts/install-home.sh [--host]` builds the same package signed with the Apple Development identity (it refuses without one) and runs `install.sh --name mac-mini --home`: hopd with `--notifier app`, the app with no arguments (menu bar, wake-up notifications, viewer on demand) or `--host` once Screen Recording is granted, and the policy left as it is. Starting the app without `--host` keeps it from asking for Screen Recording before someone is at the desk to answer.

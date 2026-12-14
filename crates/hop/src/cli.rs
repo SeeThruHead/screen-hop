@@ -6,6 +6,11 @@ use hop_store::Store;
 use hop_wakeup::{UnixMillis, WakeText};
 use serde::Serialize;
 
+use std::time::Duration;
+
+use crate::bench::BenchOptions;
+use crate::bench::report::{Measured, Report};
+use crate::bench::usage::Process;
 use crate::control::{self, Answer, DaemonStatus, Request};
 use crate::daemon::load_policy;
 use crate::error::HopError;
@@ -53,6 +58,56 @@ enum Command {
     View {
         peer: String,
     },
+    Bench(BenchArgs),
+}
+
+#[derive(clap::Args)]
+struct BenchArgs {
+    #[arg(long)]
+    peer: String,
+    #[arg(long, default_value_t = 10.0)]
+    seconds: f64,
+    #[arg(long, default_value_t = 3)]
+    runs: usize,
+    #[arg(long, default_value_t = 250)]
+    marker_every_ms: u64,
+    #[arg(long)]
+    no_input: bool,
+    #[arg(long)]
+    open_view: bool,
+    #[arg(long, default_value_t = 0)]
+    wakes: usize,
+    #[arg(long = "process", value_name = "LABEL=PID")]
+    processes: Vec<Process>,
+    #[arg(long, default_value = "unknown")]
+    commit: String,
+    #[arg(long = "note", value_name = "KEY=VALUE", value_parser = parse_note)]
+    notes: Vec<(String, String)>,
+    #[arg(long)]
+    json: bool,
+}
+
+fn parse_note(text: &str) -> Result<(String, String), String> {
+    text.split_once('=')
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .ok_or_else(|| format!("{text}: expected key=value"))
+}
+
+impl BenchArgs {
+    fn options(&self) -> BenchOptions {
+        BenchOptions {
+            peer: self.peer.clone(),
+            duration: Duration::from_secs_f64(self.seconds.max(0.5)),
+            runs: self.runs.max(1),
+            marker_every: Duration::from_millis(self.marker_every_ms.max(10)),
+            send_input: !self.no_input,
+            open_view: self.open_view,
+            wakes: self.wakes,
+            processes: self.processes.clone(),
+            commit: self.commit.clone(),
+            notes: self.notes.iter().cloned().collect(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -98,6 +153,7 @@ pub async fn run(cli: Cli) -> Result<(), HopError> {
         Command::Status { json } => status(&paths, json).await,
         Command::Inbox { json } => inbox(&paths, json),
         Command::View { peer } => view(&paths, &peer).await,
+        Command::Bench(args) => bench(&paths, &args).await,
     }
 }
 
@@ -167,22 +223,95 @@ fn recipients(policy: &Policy, requested: &[String]) -> Result<Vec<MachineName>,
     }
 }
 
-async fn wake(paths: &Paths, to: &[String], text: &str) -> Result<(), HopError> {
+pub struct QueuedWake {
+    pub id: String,
+    pub recipients: Vec<String>,
+    pub daemon_poked: bool,
+}
+
+pub async fn queue_wake(
+    paths: &Paths,
+    to: &[String],
+    text: String,
+) -> Result<QueuedWake, HopError> {
     let policy = load_policy(paths)?;
     let recipients = recipients(&policy, to)?;
-    let text = WakeText::parse(text)?;
+    let text = WakeText::parse(&text)?;
     std::fs::create_dir_all(&paths.state)?;
     let wakeup = Store::open(&paths.database())?.enqueue(text, &recipients, UnixMillis::now())?;
-    let names: Vec<String> = recipients.iter().map(ToString::to_string).collect();
-    match control::ask(&paths.socket(), &Request::Poke).await {
-        Ok(_) => println!("queued wake-up {} for {}", wakeup.id, names.join(", ")),
-        Err(_) => println!(
-            "queued wake-up {} for {}; hopd is not running, it goes out when hopd starts",
-            wakeup.id,
-            names.join(", ")
+    Ok(QueuedWake {
+        id: wakeup.id.to_string(),
+        recipients: recipients.iter().map(ToString::to_string).collect(),
+        daemon_poked: control::ask(&paths.socket(), &Request::Poke).await.is_ok(),
+    })
+}
+
+async fn wake(paths: &Paths, to: &[String], text: &str) -> Result<(), HopError> {
+    let queued = queue_wake(paths, to, text.to_owned()).await?;
+    let names = queued.recipients.join(", ");
+    match queued.daemon_poked {
+        true => println!("queued wake-up {} for {names}", queued.id),
+        false => println!(
+            "queued wake-up {} for {names}; hopd is not running, it goes out when hopd starts",
+            queued.id
         ),
     }
     Ok(())
+}
+
+async fn bench(paths: &Paths, args: &BenchArgs) -> Result<(), HopError> {
+    let report = crate::bench::run(paths, &args.options()).await?;
+    match args.json {
+        true => println!("{}", to_json(&report)?),
+        false => print_bench(&report),
+    }
+    Ok(())
+}
+
+fn print_bench(report: &Report) {
+    println!(
+        "{} viewing {} over {}, {} runs of {} s",
+        report.machine,
+        report.peer,
+        report.transport.as_deref().unwrap_or("no link"),
+        report.runs,
+        report.seconds_per_run
+    );
+    let measurements = &report.measurements;
+    [
+        ("input to photon (ms)", &measurements.input_to_photon_ms),
+        ("full-screen frame rate (fps)", &measurements.frame_rate_fps),
+        ("text SSIM", &measurements.text_sharpness.ssim),
+        ("text PSNR (dB)", &measurements.text_sharpness.psnr_db),
+        (
+            "click to remote screen (ms)",
+            &measurements.click_to_screen_ms,
+        ),
+        ("back action (ms)", &measurements.back_ms),
+        ("GPU busy (%)", &measurements.gpu_percent),
+    ]
+    .into_iter()
+    .chain(
+        measurements
+            .cpu_percent
+            .iter()
+            .map(|(label, measured)| (label.as_str(), measured)),
+    )
+    .for_each(|(name, measured)| println!("  {name}: {}", describe(measured)));
+}
+
+fn describe(measured: &Measured) -> String {
+    match measured {
+        Measured::Measured {
+            median,
+            min,
+            max,
+            samples,
+            ..
+        } => format!("{median} (runs {min} to {max}, {samples} samples)"),
+        Measured::Lossless => "lossless (identical to the source)".to_owned(),
+        Measured::Waiting { reason } => format!("waiting: {reason}"),
+    }
 }
 
 async fn status(paths: &Paths, json: bool) -> Result<(), HopError> {

@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "screen-hop-bench/1",
+  "title": "hop bench --json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "machine",
+    "peer",
+    "transport",
+    "commit",
+    "notes",
+    "started_at_millis",
+    "seconds_per_run",
+    "runs",
+    "frame",
+    "measurements",
+    "supporting"
+  ],
+  "properties": {
+    "schema": { "const": "screen-hop-bench/1" },
+    "machine": { "type": "string", "minLength": 1 },
+    "peer": { "type": "string", "minLength": 1 },
+    "transport": { "type": ["string", "null"] },
+    "commit": { "type": "string", "minLength": 1 },
+    "notes": { "type": "object", "additionalProperties": { "type": "string" } },
+    "started_at_millis": { "type": "integer", "minimum": 0 },
+    "seconds_per_run": { "type": "number", "exclusiveMinimum": 0 },
+    "runs": { "type": "integer", "minimum": 1 },
+    "frame": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width", "height"],
+          "properties": {
+            "width": { "type": "integer", "minimum": 1 },
+            "height": { "type": "integer", "minimum": 1 }
+          }
+        }
+      ]
+    },
+    "measurements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input_to_photon_ms",
+        "frame_rate_fps",
+        "text_sharpness",
+        "click_to_screen_ms",
+        "back_ms",
+        "cpu_percent",
+        "gpu_percent"
+      ],
+      "properties": {
+        "input_to_photon_ms": { "$ref": "#/$defs/measured" },
+        "frame_rate_fps": { "$ref": "#/$defs/measured" },
+        "text_sharpness": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ssim", "psnr_db", "mean_squared_error"],
+          "properties": {
+            "ssim": { "$ref": "#/$defs/measured" },
+            "psnr_db": { "$ref": "#/$defs/measured" },
+            "mean_squared_error": { "$ref": "#/$defs/measured" }
+          }
+        },
+        "click_to_screen_ms": { "$ref": "#/$defs/measured" },
+        "back_ms": { "$ref": "#/$defs/measured" },
+        "cpu_percent": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/measured" }
+        },
+        "gpu_percent": { "$ref": "#/$defs/measured" }
+      }
+    },
+    "supporting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hopd_input_echoed_ms",
+        "viewer_presented_fps",
+        "batches_per_second",
+        "link_round_trip_ms",
+        "wake_enqueue_to_ack_ms"
+      ],
+      "properties": {
+        "hopd_input_echoed_ms": { "$ref": "#/$defs/measured" },
+        "viewer_presented_fps": { "$ref": "#/$defs/measured" },
+        "batches_per_second": { "$ref": "#/$defs/measured" },
+        "link_round_trip_ms": { "$ref": "#/$defs/measured" },
+        "wake_enqueue_to_ack_ms": { "$ref": "#/$defs/measured" }
+      }
+    }
+  },
+  "$defs": {
+    "measured": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "median", "min", "max", "spread", "per_run", "samples"],
+          "properties": {
+            "status": { "const": "measured" },
+            "median": { "type": "number" },
+            "min": { "type": "number" },
+            "max": { "type": "number" },
+            "spread": { "type": "number", "minimum": 0 },
+            "per_run": { "type": "array", "items": { "type": "number" }, "minItems": 1 },
+            "samples": { "type": "integer", "minimum": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "properties": { "status": { "const": "lossless" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "reason"],
+          "properties": {
+            "status": { "const": "waiting" },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    }
+  }
+}

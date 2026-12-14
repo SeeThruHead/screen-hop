@@ -1,9 +1,16 @@
 use std::process::ExitCode;
 
+use clap::Parser;
+use hop::bench::reference::{self, SCROLL_PERIOD};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
-    wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_registry, wl_shm, wl_shm::WlShm,
-    wl_shm_pool::WlShmPool, wl_surface::WlSurface,
+    wl_buffer::{self, WlBuffer},
+    wl_callback::{self, WlCallback},
+    wl_compositor::WlCompositor,
+    wl_registry, wl_shm,
+    wl_shm::WlShm,
+    wl_shm_pool::WlShmPool,
+    wl_surface::WlSurface,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -11,52 +18,22 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 use crate::canvas::Size;
 use crate::shm::{At, SlotRequest, Slots};
 
-const CELL_WIDTH: u32 = 8;
-const CELL_HEIGHT: u32 = 16;
+pub use hop::bench::reference::{pixel, pixels};
 
-pub fn pixel(x: u32, y: u32) -> [u8; 4] {
-    let cell = scramble(x / CELL_WIDTH, y / CELL_HEIGHT);
-    let column = x % CELL_WIDTH;
-    let row = y % CELL_HEIGHT;
-    let stroke = row > 2 && row < 13 && column < 6 && (cell >> ((row - 3) * 6 + column)) & 1 == 1;
-    let band = (y / (CELL_HEIGHT * 4)) % 6;
-    let paper = [
-        [250, 250, 250],
-        [235, 244, 255],
-        [255, 246, 230],
-        [30, 30, 36],
-        [240, 255, 240],
-        [255, 236, 244],
-    ][band as usize];
-    let ink = match band {
-        3 => [235, 235, 235],
-        _ => [
-            scramble_channel(cell, 0),
-            scramble_channel(cell, 8),
-            scramble_channel(cell, 16),
-        ],
-    };
-    let [blue, green, red] = match stroke {
-        true => ink,
-        false => paper,
-    };
-    [blue, green, red, 255]
+#[derive(Parser)]
+#[command(
+    name = "hop-pattern",
+    about = "Show the fixed reference text pattern full screen, still or scrolling one cell row a frame"
+)]
+struct Options {
+    #[arg(long)]
+    scroll: bool,
 }
 
-pub fn pixels(size: Size) -> Vec<u8> {
-    (0..size.height)
-        .flat_map(|y| (0..size.width).flat_map(move |x| pixel(x, y)))
-        .collect()
-}
-
-fn scramble(x: u32, y: u32) -> u64 {
-    let seed = (u64::from(x) << 32 | u64::from(y)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let mixed = (seed ^ (seed >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    mixed ^ (mixed >> 32)
-}
-
-fn scramble_channel(cell: u64, shift: u32) -> u8 {
-    u8::try_from((cell >> (40 + shift / 2)) & 0x7F).unwrap_or(0)
+struct Shown {
+    size: Size,
+    slots: Slots,
+    step: usize,
 }
 
 struct Pattern {
@@ -64,13 +41,14 @@ struct Pattern {
     surface: WlSurface,
     xdg_surface: xdg_surface::XdgSurface,
     proposed: Option<Size>,
-    shown: Option<(Size, Slots)>,
+    shown: Option<Shown>,
     qh: QueueHandle<Pattern>,
+    scroll: bool,
     closed: bool,
 }
 
 pub fn main() -> ExitCode {
-    match run() {
+    match run(Options::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("hop-pattern: {error}");
@@ -79,7 +57,7 @@ pub fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), String> {
+fn run(options: Options) -> Result<(), String> {
     let connection = Connection::connect_to_env().map_err(|error| error.to_string())?;
     let (globals, mut queue) =
         registry_queue_init::<Pattern>(&connection).map_err(|error| error.to_string())?;
@@ -102,6 +80,7 @@ fn run() -> Result<(), String> {
         proposed: None,
         shown: None,
         qh: qh.clone(),
+        scroll: options.scroll,
         closed: false,
     };
     std::iter::repeat(())
@@ -122,43 +101,88 @@ impl Pattern {
     fn configured(&mut self, serial: u32) {
         self.xdg_surface.ack_configure(serial);
         let size = self.proposed.unwrap_or(Size::new(1280, 720));
-        let unchanged = self.shown.as_ref().is_some_and(|(shown, _)| *shown == size);
+        let unchanged = self.shown.as_ref().is_some_and(|shown| shown.size == size);
         if unchanged {
             return self.surface.commit();
         }
+        match self.rendered(size) {
+            Ok(slots) => {
+                self.shown
+                    .replace(Shown {
+                        size,
+                        slots,
+                        step: 0,
+                    })
+                    .into_iter()
+                    .for_each(|old| old.slots.destroy());
+                self.present(0);
+            }
+            Err(_) => self.closed = true,
+        }
+    }
+
+    fn rendered(&self, size: Size) -> std::io::Result<Slots> {
+        let count = match self.scroll {
+            true => SCROLL_PERIOD as usize,
+            false => 1,
+        };
         let slots = Slots::new(SlotRequest {
             shm: &self.shm,
             qh: &self.qh,
             size,
-            count: 1,
+            count,
             format: wl_shm::Format::Xrgb8888,
-            tag: |_| (),
-        });
-        let Ok(slots) = slots else {
-            self.closed = true;
+            tag: |index| index,
+        })?;
+        (0..count).try_for_each(|slot| {
+            slots.write(
+                At { slot, x: 0, y: 0 },
+                &reference::scrolled(size, slot as u32),
+            )
+        })?;
+        Ok(slots)
+    }
+
+    fn present(&mut self, slot: usize) {
+        let Some(shown) = self.shown.as_mut() else {
             return;
         };
-        if slots
-            .write(
-                At {
-                    slot: 0,
-                    x: 0,
-                    y: 0,
-                },
-                &pixels(size),
-            )
-            .is_err()
-        {
-            self.closed = true;
-            return;
-        }
-        self.surface.attach(Some(&slots.slots[0].buffer), 0, 0);
+        shown.step = slot;
+        shown.slots.slots[slot].busy = self.scroll;
+        self.surface
+            .attach(Some(&shown.slots.slots[slot].buffer), 0, 0);
         self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        if self.scroll {
+            self.surface.frame(&self.qh, ());
+        }
         self.surface.commit();
-        self.shown
-            .replace((size, slots))
-            .into_iter()
-            .for_each(|(_, old)| old.destroy());
+    }
+
+    fn next_frame(&mut self) {
+        let Some(shown) = self.shown.as_ref() else {
+            return;
+        };
+        let count = shown.slots.slots.len();
+        let free = (1..=count)
+            .map(|ahead| (shown.step + ahead) % count)
+            .find(|slot| !shown.slots.slots[*slot].busy);
+        match free {
+            Some(slot) => self.present(slot),
+            None => {
+                self.surface.frame(&self.qh, ());
+                self.surface.commit();
+            }
+        }
+    }
+
+    fn released(&mut self, slot: usize) {
+        if let Some(entry) = self
+            .shown
+            .as_mut()
+            .and_then(|shown| shown.slots.slots.get_mut(slot))
+        {
+            entry.busy = false;
+        }
     }
 }
 
@@ -177,8 +201,37 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Pattern {
 delegate_noop!(Pattern: ignore WlCompositor);
 delegate_noop!(Pattern: ignore WlShm);
 delegate_noop!(Pattern: ignore WlShmPool);
-delegate_noop!(Pattern: ignore WlBuffer);
 delegate_noop!(Pattern: ignore WlSurface);
+
+impl Dispatch<WlBuffer, usize> for Pattern {
+    fn event(
+        pattern: &mut Self,
+        _: &WlBuffer,
+        event: wl_buffer::Event,
+        slot: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_buffer::Event::Release = event {
+            pattern.released(*slot);
+        }
+    }
+}
+
+impl Dispatch<WlCallback, ()> for Pattern {
+    fn event(
+        pattern: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            pattern.next_frame();
+        }
+    }
+}
 
 impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Pattern {
     fn event(

@@ -30,6 +30,8 @@ pub enum HopError {
     ViewerMissing(String),
     #[error("hopd sent an answer this version cannot read: {0}")]
     BadAnswer(String),
+    #[error("bench: {0}")]
+    Bench(String),
     #[error("cannot listen on {0}: {1}; pass --listen with a free address")]
     Listen(String, std::io::Error),
     #[error(transparent)]

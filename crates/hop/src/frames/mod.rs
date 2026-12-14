@@ -1,3 +1,5 @@
+pub mod canvas;
+pub mod client;
 pub mod wire;
 
 mod capture;
