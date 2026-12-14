@@ -55,23 +55,31 @@ pub async fn dial_best<B: Backend>(
     candidates: &[Candidate],
 ) -> Result<(Candidate, B::Stream), DialError> {
     let first_failure: Result<(Candidate, B::Stream), DialError> = Err(DialError::NoCandidates);
-    futures::stream::iter(candidates.iter().copied())
-        .fold(first_failure, |outcome, candidate| async move {
-            match outcome {
-                Ok(connected) => Ok(connected),
-                Err(_) => backend
-                    .connect(candidate)
-                    .await
-                    .map(|stream| (candidate, stream))
-                    .map_err(|error| DialError::AllFailed {
-                        address: candidate.address,
-                        kind: candidate.kind,
-                        reason: error.to_string(),
-                    }),
-            }
-        })
+    let attempts: Vec<(Candidate, Connecting<B::Stream>)> = candidates
+        .iter()
+        .map(|candidate| (*candidate, backend.connect(*candidate)))
+        .collect();
+    futures::stream::iter(attempts)
+        .fold(
+            first_failure,
+            |outcome, (candidate, connecting)| async move {
+                match outcome {
+                    Ok(connected) => Ok(connected),
+                    Err(_) => connecting
+                        .await
+                        .map(|stream| (candidate, stream))
+                        .map_err(|error| DialError::AllFailed {
+                            address: candidate.address,
+                            kind: candidate.kind,
+                            reason: error.to_string(),
+                        }),
+                }
+            },
+        )
         .await
 }
+
+type Connecting<S> = BoxFuture<'static, std::io::Result<S>>;
 
 pub async fn dial_faster<B: Backend>(
     backend: &B,
@@ -90,13 +98,19 @@ pub async fn dial_faster<B: Backend>(
 }
 
 pub async fn resolve(reach: &[ReachAddress]) -> Vec<SocketAddr> {
-    futures::stream::iter(reach.iter())
-        .then(|address| async move {
-            tokio::net::lookup_host((address.host(), address.port()))
-                .await
-                .map(Iterator::collect::<Vec<_>>)
-                .unwrap_or_default()
-        })
-        .concat()
+    let lookups = reach
+        .iter()
+        .map(|address| lookup(address.host().to_owned(), address.port()));
+    futures::future::join_all(lookups)
         .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+async fn lookup(host: String, port: u16) -> Vec<SocketAddr> {
+    tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map(Iterator::collect::<Vec<_>>)
+        .unwrap_or_default()
 }

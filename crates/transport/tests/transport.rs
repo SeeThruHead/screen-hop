@@ -121,8 +121,9 @@ impl Backend for FakeNetwork {
 
     fn connect(&self, candidate: Candidate) -> BoxFuture<'static, std::io::Result<DuplexStream>> {
         let is_up = self.up.contains(&candidate.address);
-        self.tried.lock().unwrap().push(candidate.address);
+        let tried = Arc::clone(&self.tried);
         async move {
+            tried.lock().unwrap().push(candidate.address);
             match is_up {
                 true => Ok(tokio::io::duplex(64).0),
                 false => Err(std::io::Error::new(

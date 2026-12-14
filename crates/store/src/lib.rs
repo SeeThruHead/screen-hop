@@ -163,6 +163,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn make_due(&self, recipient: &MachineName, now: UnixMillis) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE outbox SET next_attempt_at = ?2 WHERE recipient = ?1 AND delivered_at IS NULL AND next_attempt_at > ?2",
+            params![recipient.as_str(), millis(now)],
+        )?;
+        Ok(())
+    }
+
     pub fn receive(
         &mut self,
         sender: &MachineName,

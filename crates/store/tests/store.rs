@@ -67,6 +67,28 @@ fn a_deferred_wakeup_waits_for_its_next_attempt() {
 }
 
 #[test]
+fn a_link_coming_up_makes_its_deferred_wakeups_due_at_once() {
+    let (_dir, mut store) = fresh();
+    let wakeup = store
+        .enqueue(text("x"), &[name("mac-mini")], UnixMillis(0))
+        .unwrap();
+    store
+        .enqueue(text("y"), &[name("sthdev")], UnixMillis(0))
+        .unwrap();
+    store
+        .defer(wakeup.id, &name("mac-mini"), UnixMillis(60_000))
+        .unwrap();
+    store.make_due(&name("mac-mini"), UnixMillis(10)).unwrap();
+    let due: std::collections::BTreeSet<String> = store
+        .due(UnixMillis(10))
+        .unwrap()
+        .into_iter()
+        .map(|p| p.recipient.to_string())
+        .collect();
+    assert_eq!(due, ["mac-mini".to_owned(), "sthdev".to_owned()].into());
+}
+
+#[test]
 fn the_sixth_wakeup_in_a_burst_is_refused_and_not_stored() {
     let (_dir, mut store) = fresh();
     let now = UnixMillis(100_000);
