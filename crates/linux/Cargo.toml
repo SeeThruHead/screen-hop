@@ -1,0 +1,44 @@
+[package]
+name = "hop-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "hop-viewer"
+path = "src/bin/hop-viewer.rs"
+
+[[bin]]
+name = "hop-host"
+path = "src/bin/hop-host.rs"
+
+[[bin]]
+name = "hop-pattern"
+path = "src/bin/hop-pattern.rs"
+
+[dependencies]
+clap.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hop = { path = "../hop" }
+hop-codec.workspace = true
+hop-policy.workspace = true
+hop-proto.workspace = true
+rustix = { version = "1", features = ["event", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
