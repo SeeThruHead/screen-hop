@@ -207,3 +207,17 @@ proptest! {
         prop_assert_eq!(MachineKey::parse(&key.encode()).unwrap(), key);
     }
 }
+
+#[test]
+fn a_machine_asks_its_own_grant_before_showing_or_watching_a_screen() {
+    let sthdev = sthdev_policy();
+    assert!(sthdev.may_receive_from(&name("work-mac"), Channel::Pixels));
+    assert!(!sthdev.may_receive_from(&name("work-mac"), Channel::Input));
+    assert!(!sthdev.may_receive_from(&name("stranger"), Channel::Pixels));
+    assert!(sthdev.sends_to_anyone(Channel::Pixels));
+    let work = work_mac_policy();
+    assert!(!work.may_receive_from(&name("mac-mini"), Channel::Pixels));
+    assert!(work.sends_to_anyone(Channel::Pixels));
+    assert!(!work.sends_to_anyone(Channel::Clipboard));
+    assert!(!Policy::default().sends_to_anyone(Channel::Pixels));
+}

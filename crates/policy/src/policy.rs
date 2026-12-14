@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::channel::ChannelSet;
+use crate::channel::{Channel, ChannelSet};
 use crate::machine::{MachineKey, MachineName};
 
 #[derive(Debug, thiserror::Error)]
@@ -169,6 +169,16 @@ impl Policy {
 
     pub fn reach_of(&self, machine: &MachineName) -> &[ReachAddress] {
         self.reach.get(machine).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn may_receive_from(&self, machine: &MachineName, channel: Channel) -> bool {
+        self.grant_for(machine).receive.contains(channel)
+    }
+
+    pub fn sends_to_anyone(&self, channel: Channel) -> bool {
+        self.grants
+            .values()
+            .any(|grant| grant.send.contains(channel))
     }
 }
 
