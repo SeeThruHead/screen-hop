@@ -6,7 +6,7 @@ Wants=hopd.service
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=%h/.local/bin/hop-host
+ExecStart=/home/linuxbrew/.linuxbrew/bin/hop-host
 Restart=always
 RestartSec=2
 

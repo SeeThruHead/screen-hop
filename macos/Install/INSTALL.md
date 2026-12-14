@@ -46,6 +46,22 @@ shows each home machine linked, with `sends [pixels, wakeup], receives [input]`.
 
 `~/.local/bin/hop wake --to mac-mini "Work Mac needs you"` sends a wake-up home.
 
+## Home Macs install from Homebrew instead
+
+The Mac mini does not use this folder's copies. It installs `seethruhead/tap/screen-hop`, which builds `hopd`, `hop` and `ScreenHop.app` on the Mac, then runs the same script from the formula:
+
+```sh
+brew install seethruhead/tap/screen-hop
+$(brew --prefix)/opt/screen-hop/share/screen-hop/install.sh --name mac-mini --home --brew
+```
+
+`--brew` copies nothing: it re-signs the brew build's app, `hopd` and `hop` with the Apple Development identity when the keychain has one (Homebrew's build sandbox cannot reach the keychain, so brew builds them signed ad hoc), and points the agents at `$(brew --prefix)/bin/hopd` and `$(brew --prefix)/opt/screen-hop/ScreenHop.app`. Every upgrade has to run it again, or Screen Recording and Accessibility stop matching the new build. On the Mac mini sth-update does that itself, from this line in `~/.config/sth-update/config.toml`:
+
+```toml
+[restart]
+screen-hop = ["/opt/homebrew/opt/screen-hop/share/screen-hop/install.sh", "--name", "mac-mini", "--home", "--brew"]
+``` The work Mac keeps using this folder.
+
 ## Undo
 
 ```sh

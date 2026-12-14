@@ -6,7 +6,7 @@
   <string>vip.sthloc.screen-hop.app</string>
   <key>ProgramArguments</key>
   <array>
-    <string>__HOME__/Applications/ScreenHop.app/Contents/MacOS/ScreenHop</string>
+    <string>__APP__/Contents/MacOS/ScreenHop</string>
 __APP_ARGUMENTS__
   </array>
   <key>RunAtLoad</key>

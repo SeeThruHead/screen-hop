@@ -7,7 +7,7 @@ identity=${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | grep -q "
 app="$out/ScreenHop.app"
 
 cd "$here"
-swift build -c release --product ScreenHop
+swift build --disable-sandbox -c release --product ScreenHop
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/ScreenHop "$app/Contents/MacOS/ScreenHop"

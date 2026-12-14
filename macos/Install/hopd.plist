@@ -6,7 +6,7 @@
   <string>vip.sthloc.screen-hop.hopd</string>
   <key>ProgramArguments</key>
   <array>
-    <string>__HOME__/.local/bin/hopd</string>
+    <string>__BIN__/hopd</string>
     <string>--notifier</string>
     <string>__NOTIFIER__</string>
   </array>

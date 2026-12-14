@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: install.sh [--name work-mac] [--mac-mini-key KEY] [--sthdev-key KEY] [--prefix DIR] [--no-launchd] [--home] [--host]"
+usage="usage: install.sh [--name work-mac] [--mac-mini-key KEY] [--sthdev-key KEY] [--prefix DIR] [--no-launchd] [--home] [--host] [--brew]
+  --brew: run the hopd, hop and ScreenHop.app that brew installed (seethruhead/tap/screen-hop) instead of copying this folder's"
 name=work-mac
 mac_mini_key=
 sthdev_key=
@@ -9,6 +10,7 @@ prefix=$HOME
 launchd=yes
 role=work
 host=no
+source=package
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -19,6 +21,7 @@ while [ $# -gt 0 ]; do
   --no-launchd) launchd=no; shift ;;
   --home) role=home; shift ;;
   --host) host=yes; shift ;;
+  --brew) source=brew; shift ;;
   *) echo "$usage" >&2; exit 2 ;;
   esac
 done
@@ -36,18 +39,38 @@ home)
 esac
 
 here=$(cd "$(dirname "$0")" && pwd)
-bin="$prefix/.local/bin"
 config="$prefix/.config/screen-hop"
 state="$prefix/.local/state/screen-hop"
 agents="$prefix/Library/LaunchAgents"
 logs="$prefix/Library/Logs/screen-hop"
-app="$prefix/Applications/ScreenHop.app"
+mkdir -p "$agents" "$logs"
 
-mkdir -p "$bin" "$prefix/Applications" "$agents" "$logs"
-install -m 755 "$here/bin/hopd" "$here/bin/hop" "$bin/"
-rm -rf "$app"
-ditto "$here/ScreenHop.app" "$app"
-xattr -dr com.apple.quarantine "$app" "$bin/hopd" "$bin/hop" 2>/dev/null || true
+case $source in
+package)
+  bin="$prefix/.local/bin"
+  app="$prefix/Applications/ScreenHop.app"
+  mkdir -p "$bin" "$prefix/Applications"
+  install -m 755 "$here/bin/hopd" "$here/bin/hop" "$bin/"
+  rm -rf "$app"
+  ditto "$here/ScreenHop.app" "$app"
+  xattr -dr com.apple.quarantine "$app" "$bin/hopd" "$bin/hop" 2>/dev/null || true
+  ;;
+brew)
+  PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+  keg="$(brew --prefix)/opt/screen-hop"
+  bin="$(brew --prefix)/bin"
+  app="$keg/ScreenHop.app"
+  [ -x "$keg/bin/hopd" ] || { echo "no $keg/bin/hopd: brew install seethruhead/tap/screen-hop first" >&2; exit 1; }
+  [ -d "$app" ] || { echo "no $app: brew install seethruhead/tap/screen-hop first" >&2; exit 1; }
+  if security find-identity -v -p codesigning | grep -q "Apple Development"; then
+    codesign --force --options runtime --timestamp=none --sign "Apple Development" "$app" "$keg/bin/hopd" "$keg/bin/hop"
+    codesign --verify --strict "$app" "$keg/bin/hopd" "$keg/bin/hop"
+    echo "signed the brew build with the Apple Development identity, so privacy grants carry over"
+  else
+    echo "no Apple Development identity: the brew build stays signed ad hoc; grant Screen Recording and Accessibility again after each upgrade"
+  fi
+  ;;
+esac
 
 hop() { "$bin/hop" --config-dir "$config" --state-dir "$state" "$@"; }
 
@@ -66,7 +89,7 @@ else
 fi
 
 render() {
-  sed -e "s|__HOME__|$prefix|g" -e "s|__NOTIFIER__|$notifier|g" "$1"
+  sed -e "s|__HOME__|$prefix|g" -e "s|__BIN__|$bin|g" -e "s|__APP__|$app|g" -e "s|__NOTIFIER__|$notifier|g" "$1"
 }
 app_argument_lines=
 [ ${#app_arguments[@]} -gt 0 ] && app_argument_lines=$(printf '    <string>%s</string>\n' "${app_arguments[@]}")

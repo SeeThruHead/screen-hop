@@ -5,7 +5,7 @@ After=graphical-session.target hopd.service
 Wants=hopd.service
 
 [Service]
-ExecStart=%h/.local/bin/hop-viewer serve
+ExecStart=/home/linuxbrew/.linuxbrew/bin/hop-viewer serve
 Restart=on-failure
 RestartSec=2
 
