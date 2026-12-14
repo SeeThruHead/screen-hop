@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/policy"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://gitea.sthloc.vip/sth/screen-hop"
+rust-version = "1.90"
+
+[workspace.dependencies]
+hop-policy = { path = "crates/policy" }
+hop-wakeup = { path = "crates/wakeup" }
+hop-proto = { path = "crates/proto" }
+hop-transport = { path = "crates/transport" }
+hop-store = { path = "crates/store" }
+hop-daemon = { path = "crates/daemon" }
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+futures = "0.3"
+if-addrs = "0.13"
+postcard = { version = "1", features = ["use-std"] }
+proptest = "1"
+rand = "0.9"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_norway = "0.9"
+snow = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+needless_for_each = "allow"

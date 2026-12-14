@@ -1,0 +1,30 @@
+name: check
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - ".tickets/**"
+      - "**/*.md"
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: sthdev
+    env:
+      CARGO_BUILD_JOBS: "8"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: cargo --version && cargo clippy --version && cargo fmt --version
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: heavy cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: heavy cargo test --locked
