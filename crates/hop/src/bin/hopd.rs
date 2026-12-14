@@ -40,15 +40,17 @@ struct Options {
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let options = Options::parse();
+    let paths = Paths::resolve(options.config_dir, options.state_dir);
     let notifier = match options.notifier {
         NotifierKind::Desktop => Notifier::Desktop {
             on_click: options.on_click,
+            paths: paths.clone(),
         },
         NotifierKind::Silent => Notifier::Silent,
         NotifierKind::App => Notifier::App,
     };
     let daemon = DaemonOptions {
-        paths: Paths::resolve(options.config_dir, options.state_dir),
+        paths,
         listen: options.listen,
         notifier,
         beacon: BeaconOptions {
