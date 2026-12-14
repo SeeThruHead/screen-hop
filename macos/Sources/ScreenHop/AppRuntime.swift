@@ -205,8 +205,12 @@ final class AppRuntime: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let host = ScreenHost(paths: options.paths, target: options.target) { AppLog.line($0) }
     self.host = host
     dispatch(.hosting(.starting))
-    let inbound = state.inputAgreedInbound
+    let path = options.paths.control
     Task { @MainActor in
+      let fresh = await Task.detached { try? Control.status(at: path) }.value
+      fresh.map { dispatch(.daemon(.up($0))) }
+      let inbound = state.inputAgreedInbound
+      AppLog.line("hosting with input \(inbound ? "agreed inbound" : "not agreed")")
       switch await Result(catchingAsync: { try await host.start(inputAgreedInbound: inbound) }) {
       case .success: dispatch(.hosting(.on(options.target == .main ? "main display" : "5K virtual display")))
       case .failure(let error): dispatch(.hosting(.failed("\(error)")))
