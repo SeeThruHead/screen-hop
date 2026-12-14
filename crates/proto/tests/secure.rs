@@ -4,7 +4,7 @@ use futures::{SinkExt, StreamExt};
 use hop_policy::{Channel, ChannelSet, MachineName, Offer};
 use hop_proto::{
     Flow, Hello, Identity, InputEvent, InputKind, Message, MonoMicros, PROTOCOL_VERSION,
-    PixelFrame, Role, Tile, TileEncoding, decode, encode, secure,
+    PixelFrame, Role, Tile, TileEncoding, ViewerWatching, decode, encode, secure,
 };
 use hop_wakeup::{UnixMillis, WakeId, WakeText, Wakeup};
 use proptest::prelude::*;
@@ -202,4 +202,18 @@ fn wire_bytes_of_an_input_event_never_change() {
     let golden: Vec<u8> = vec![6, 1, 2, 0, 3, 4, 1, 3];
     assert_eq!(encode(&event).unwrap(), golden);
     assert_eq!(decode(&golden).unwrap(), event);
+}
+
+#[test]
+fn wire_bytes_of_viewer_watching_never_change() {
+    let watching = Message::ViewerWatching(ViewerWatching { watching: true });
+    let stopped = Message::ViewerWatching(ViewerWatching { watching: false });
+    assert_eq!(encode(&watching).unwrap(), vec![8, 1]);
+    assert_eq!(encode(&stopped).unwrap(), vec![8, 0]);
+    assert_eq!(decode(&[8, 1]).unwrap(), watching);
+    assert_eq!(
+        watching.flow(),
+        Flow::Reply(Channel::Pixels),
+        "only the side receiving pixels may say it watches"
+    );
 }

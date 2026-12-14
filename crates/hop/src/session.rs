@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use futures::{FutureExt, SinkExt, StreamExt, TryStreamExt};
 use hop_policy::{Agreed, Channel, MachineName, Offer};
 use hop_proto::{Flow, Hello, Incoming, Message, PROTOCOL_VERSION, Pong, Role, Session, secure};
@@ -11,7 +12,7 @@ use tokio::task::JoinSet;
 use crate::context::{LinkHandle, Shared, WakeupSender};
 use crate::input::{InputInbox, InputSender};
 use crate::metrics::Event;
-use crate::pixels::{PixelInbox, PixelSender};
+use crate::pixels::{PixelInbox, PixelSender, WatchedBy, WatchingReporter};
 use crate::{discovery, inbox, outbox};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -41,6 +42,7 @@ struct Channels {
     wakeup_in: Option<inbox::WakeupInbox>,
     wakeup_acks: Option<outbox::WakeupAcks>,
     pixels_in: Option<PixelInbox>,
+    watched_by: Option<WatchedBy>,
     input_in: Option<InputInbox>,
 }
 
@@ -48,13 +50,15 @@ impl Channels {
     fn open(
         context: &Shared,
         peer: &MachineName,
-        agreed: Agreed,
+        link: &LinkHandle,
         outgoing: &mpsc::Sender<Message>,
     ) -> Channels {
+        let agreed = link.agreed;
         Channels {
             wakeup_in: inbox::WakeupInbox::open(context, peer, agreed, outgoing),
             wakeup_acks: outbox::WakeupAcks::open(context, peer, agreed),
             pixels_in: PixelInbox::open(context, peer, agreed),
+            watched_by: WatchedBy::open(context, peer, agreed, link.id),
             input_in: InputInbox::open(context, peer, agreed),
         }
     }
@@ -158,12 +162,6 @@ async fn serve(
     handshake_micros: u64,
 ) -> Result<(), SessionEnd> {
     let (outgoing, queue) = mpsc::channel::<Message>(256);
-    let writer = Writer {
-        wire: session.outgoing,
-        queue,
-        pixels: PixelSender::open(&context, &peer, agreed),
-    };
-    let background = Background::start(&context, writer, &outgoing);
     let link = LinkHandle {
         id: context.next_link_id(),
         kind: route.kind.clone(),
@@ -173,7 +171,16 @@ async fn serve(
         input: InputSender::open(agreed, &outgoing),
         since: UnixMillis::now(),
     };
-    let channels = Channels::open(&context, &peer, agreed, &outgoing);
+    let background = Background::start(BackgroundTasks {
+        writer: Writer {
+            wire: session.outgoing,
+            queue,
+            pixels: PixelSender::open(&context, &peer, agreed, link.id),
+        },
+        pinger: ping_forever(context.clone(), outgoing.clone()).boxed(),
+        watching: WatchingReporter::open(&context, &peer, agreed, &outgoing),
+    });
+    let channels = Channels::open(&context, &peer, &link, &outgoing);
     let registration = Registration::new(&context, &peer, link);
     context.metrics.emit(Event::LinkUp {
         peer: peer.to_string(),
@@ -227,12 +234,21 @@ struct Background {
     _running: JoinSet<()>,
 }
 
+struct BackgroundTasks {
+    writer: Writer,
+    pinger: BoxFuture<'static, ()>,
+    watching: Option<WatchingReporter>,
+}
+
 impl Background {
-    fn start(context: &Shared, writer: Writer, outgoing: &mpsc::Sender<Message>) -> Background {
-        let pinger = ping_forever(context.clone(), outgoing.clone());
+    fn start(tasks: BackgroundTasks) -> Background {
+        let watching = tasks
+            .watching
+            .map(|reporter| reporter.report_forever().boxed());
         Background {
-            _running: [writer.write_forever().boxed(), pinger.boxed()]
+            _running: [tasks.writer.write_forever().boxed(), tasks.pinger]
                 .into_iter()
+                .chain(watching)
                 .collect(),
         }
     }
@@ -341,6 +357,11 @@ async fn dispatch(
             .ok_or_else(|| not_agreed(Channel::Pixels))?
             .receive(frame)
             .map_err(|error| SessionEnd::Violation(format!("undecodable frame: {error}"))),
+        (_, Message::ViewerWatching(said)) => channels
+            .watched_by
+            .as_ref()
+            .ok_or_else(|| not_agreed(Channel::Pixels))
+            .map(|watched_by| watched_by.receive(said)),
         (_, Message::InputEvent(event)) => {
             channels
                 .input_in

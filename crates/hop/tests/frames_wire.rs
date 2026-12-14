@@ -193,3 +193,19 @@ proptest! {
         let _ = DaemonMessage::decode(&bytes);
     }
 }
+
+#[test]
+fn a_demand_has_the_documented_bytes() {
+    assert_eq!(
+        DaemonMessage::Demand { wanted: true }.encode(),
+        vec![0x91, 1]
+    );
+    assert_eq!(
+        DaemonMessage::Demand { wanted: false }.encode(),
+        vec![0x91, 0]
+    );
+    assert!(matches!(
+        DaemonMessage::decode(&[0x91, 1]).unwrap(),
+        DaemonMessage::Demand { wanted: true }
+    ));
+}

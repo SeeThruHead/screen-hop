@@ -7,7 +7,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio_stream::wrappers::WatchStream;
 
 use super::wire::{ClientMessage, DaemonMessage, LinkState, LocalInput, TileBatch};
-use super::{read_client, refuse, welcome, write_daemon};
+use super::{Client, read_client, refuse, welcome, write_daemon};
 use crate::context::Shared;
 use crate::metrics::Event;
 use crate::pixels::{Shown, sampled};
@@ -19,12 +19,12 @@ enum ViewUpdate {
     Shown(Arc<Shown>),
 }
 
-pub async fn serve(
-    context: Shared,
-    peer: String,
-    reader: OwnedReadHalf,
-    mut writer: OwnedWriteHalf,
-) {
+pub async fn serve(context: Shared, peer: String, client: Client) {
+    let Client {
+        version,
+        reader,
+        mut writer,
+    } = client;
     let watchable = MachineName::parse(&peer)
         .ok()
         .filter(|peer| context.policy.may_receive_from(peer, Channel::Pixels));
@@ -32,16 +32,39 @@ pub async fn serve(
         let reason = format!("this machine's policy does not receive pixels from {peer}");
         return refuse(&context, writer, ROLE, reason).await;
     };
-    if write_daemon(&mut writer, &welcome()).await.is_err() {
+    if write_daemon(&mut writer, &welcome(version)).await.is_err() {
         return;
     }
     context.metrics.emit(Event::FrameClientAttached {
         role: ROLE.to_owned(),
         peer: Some(peer.to_string()),
     });
+    let attachment = Attachment::new(&context, &peer);
     tokio::select! {
         () = forward_input(&context, &peer, reader) => {},
         () = stream_view(&context, &peer, writer) => {},
+    }
+    drop(attachment);
+}
+
+struct Attachment {
+    context: Shared,
+    peer: MachineName,
+}
+
+impl Attachment {
+    fn new(context: &Shared, peer: &MachineName) -> Attachment {
+        context.viewer_attached(peer);
+        Attachment {
+            context: context.clone(),
+            peer: peer.clone(),
+        }
+    }
+}
+
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        self.context.viewer_detached(&self.peer);
     }
 }
 

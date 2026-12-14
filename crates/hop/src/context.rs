@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -59,6 +59,8 @@ pub struct Context {
     pub screen: ScreenFeed,
     pub capture_input: Mutex<Option<CaptureInput>>,
     pub views: Mutex<HashMap<MachineName, ViewFeed>>,
+    pub viewers: watch::Sender<HashMap<MachineName, usize>>,
+    pub watched_links: watch::Sender<BTreeSet<u64>>,
     pub input_markers: Mutex<HashMap<u64, MonoMicros>>,
     pub discovered: Mutex<HashMap<MachineName, HashMap<SocketAddr, Instant>>>,
     next_id: AtomicU64,
@@ -86,6 +88,8 @@ impl Context {
             screen: watch::Sender::new(None),
             capture_input: Mutex::new(None),
             views: Mutex::new(HashMap::new()),
+            viewers: watch::Sender::new(HashMap::new()),
+            watched_links: watch::Sender::new(BTreeSet::new()),
             input_markers: Mutex::new(HashMap::new()),
             discovered: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -147,6 +151,32 @@ impl Context {
         if current.as_ref().is_some_and(|input| input.id == id) {
             *current = None;
         }
+    }
+
+    pub fn viewer_attached(&self, peer: &MachineName) {
+        self.viewers
+            .send_modify(|viewers| *viewers.entry(peer.clone()).or_default() += 1);
+    }
+
+    pub fn viewer_detached(&self, peer: &MachineName) {
+        self.viewers.send_modify(|viewers| {
+            let remaining = viewers.get(peer).copied().unwrap_or(0).saturating_sub(1);
+            match remaining {
+                0 => viewers.remove(peer),
+                still_attached => viewers.insert(peer.clone(), still_attached),
+            };
+        });
+    }
+
+    pub fn peer_watches_link(&self, link_id: u64, watching: bool) -> bool {
+        self.watched_links.send_if_modified(|links| match watching {
+            true => links.insert(link_id),
+            false => links.remove(&link_id),
+        })
+    }
+
+    pub fn link_is_watched(&self, link_id: u64) -> bool {
+        self.watched_links.borrow().contains(&link_id)
     }
 
     pub fn marker_sent(&self, marker: u64, at: MonoMicros) {

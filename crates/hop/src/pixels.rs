@@ -1,9 +1,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use futures::{Stream, StreamExt};
+use futures::stream::BoxStream;
+use futures::{Stream, StreamExt, TryStreamExt};
 use hop_codec::{CodecError, Frame, Picture, Tile, encode};
 use hop_policy::{Agreed, Channel, MachineName};
-use hop_proto::{Message, MonoMicros, PixelFrame};
+use hop_proto::{Message, MonoMicros, PixelFrame, ViewerWatching};
+use tokio::sync::mpsc;
 use tokio_stream::wrappers::WatchStream;
 
 use crate::context::{Shared, ViewFeed};
@@ -33,19 +35,32 @@ pub fn sampled(seq: u64) -> bool {
 pub struct PixelSender {
     context: Shared,
     peer: MachineName,
+    link_id: u64,
 }
 
 impl PixelSender {
-    pub fn open(context: &Shared, peer: &MachineName, agreed: Agreed) -> Option<PixelSender> {
+    pub fn open(
+        context: &Shared,
+        peer: &MachineName,
+        agreed: Agreed,
+        link_id: u64,
+    ) -> Option<PixelSender> {
         agreed.may_send(Channel::Pixels).then(|| PixelSender {
             context: context.clone(),
             peer: peer.clone(),
+            link_id,
         })
     }
 
     pub fn frames(self) -> impl Stream<Item = Message> + Send + 'static {
-        let captures =
-            WatchStream::new(self.context.screen.subscribe()).filter_map(futures::future::ready);
+        let captures = futures::stream::unfold(
+            (self.clone(), self.wakes()),
+            |(sender, mut wakes)| async move {
+                wakes.next().await?;
+                Some((sender.wanted_capture(), (sender, wakes)))
+            },
+        )
+        .filter_map(futures::future::ready);
         futures::stream::unfold(
             (self, captures.boxed(), None),
             |(sender, mut captures, last_sent)| async move {
@@ -60,11 +75,30 @@ impl PixelSender {
         .filter_map(futures::future::ready)
     }
 
+    fn wakes(&self) -> BoxStream<'static, ()> {
+        let captured = WatchStream::new(self.context.screen.subscribe()).map(|_| ());
+        let watched = WatchStream::new(self.context.watched_links.subscribe()).map(|_| ());
+        futures::stream::select(captured, watched).boxed()
+    }
+
+    fn wanted_capture(&self) -> Option<Arc<Captured>> {
+        self.context
+            .link_is_watched(self.link_id)
+            .then(|| self.context.screen.borrow().clone())
+            .flatten()
+    }
+
     async fn frame_message(
         &self,
         last_sent: Option<Arc<Captured>>,
         captured: Arc<Captured>,
     ) -> Option<Message> {
+        let already_sent = last_sent
+            .as_ref()
+            .is_some_and(|last| Arc::ptr_eq(last, &captured));
+        if already_sent {
+            return None;
+        }
         let started = self.context.metrics.mono();
         let marker_is_new = last_sent
             .as_ref()
@@ -108,6 +142,81 @@ impl PixelSender {
             capture_to_encode_micros: encoded_at.0.saturating_sub(captured.captured_at.0),
             encode_micros: encoded_at.0.saturating_sub(started.0),
         });
+    }
+}
+
+pub struct WatchedBy {
+    context: Shared,
+    peer: MachineName,
+    link_id: u64,
+}
+
+impl WatchedBy {
+    pub fn open(
+        context: &Shared,
+        peer: &MachineName,
+        agreed: Agreed,
+        link_id: u64,
+    ) -> Option<WatchedBy> {
+        agreed.may_send(Channel::Pixels).then(|| WatchedBy {
+            context: context.clone(),
+            peer: peer.clone(),
+            link_id,
+        })
+    }
+
+    pub fn receive(&self, said: ViewerWatching) {
+        if self.context.peer_watches_link(self.link_id, said.watching) {
+            self.context.metrics.emit(Event::PeerWatching {
+                peer: self.peer.to_string(),
+                watching: said.watching,
+            });
+        }
+    }
+}
+
+impl Drop for WatchedBy {
+    fn drop(&mut self) {
+        self.context.peer_watches_link(self.link_id, false);
+    }
+}
+
+pub struct WatchingReporter {
+    context: Shared,
+    peer: MachineName,
+    outgoing: mpsc::Sender<Message>,
+}
+
+impl WatchingReporter {
+    pub fn open(
+        context: &Shared,
+        peer: &MachineName,
+        agreed: Agreed,
+        outgoing: &mpsc::Sender<Message>,
+    ) -> Option<WatchingReporter> {
+        agreed
+            .may_receive(Channel::Pixels)
+            .then(|| WatchingReporter {
+                context: context.clone(),
+                peer: peer.clone(),
+                outgoing: outgoing.clone(),
+            })
+    }
+
+    pub async fn report_forever(self) {
+        let WatchingReporter {
+            context,
+            peer,
+            outgoing,
+        } = self;
+        let _ = WatchStream::new(context.viewers.subscribe())
+            .map(|viewers| {
+                Ok::<_, mpsc::error::SendError<Message>>(Message::ViewerWatching(ViewerWatching {
+                    watching: viewers.contains_key(&peer),
+                }))
+            })
+            .try_for_each(|message| outgoing.send(message))
+            .await;
     }
 }
 

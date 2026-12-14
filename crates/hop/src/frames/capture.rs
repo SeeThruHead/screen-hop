@@ -1,15 +1,15 @@
 use std::sync::Arc;
 
-use futures::{StreamExt, TryStreamExt};
+use futures::{Stream, StreamExt, TryStreamExt};
 use hop_codec::{BYTES_PER_PIXEL, Frame};
 use hop_policy::Channel;
 use hop_proto::MonoMicros;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::wrappers::{ReceiverStream, WatchStream};
 
-use super::wire::{CapturedFrame, ClientMessage, DaemonMessage, LocalInput};
-use super::{FrameSocketError, read_client, refuse, welcome, write_daemon};
+use super::wire::{CapturedFrame, ClientMessage, DEMAND_SINCE, DaemonMessage, LocalInput};
+use super::{Client, FrameSocketError, read_client, refuse, welcome, write_daemon};
 use crate::context::Shared;
 use crate::input::CaptureInput;
 use crate::metrics::Event;
@@ -18,7 +18,12 @@ use crate::pixels::Captured;
 const INPUT_QUEUE: usize = 1024;
 const ROLE: &str = "capture";
 
-pub async fn serve(context: Shared, reader: OwnedReadHalf, mut writer: OwnedWriteHalf) {
+pub async fn serve(context: Shared, client: Client) {
+    let Client {
+        version,
+        reader,
+        mut writer,
+    } = client;
     if !context.policy.sends_to_anyone(Channel::Pixels) {
         return refuse(
             &context,
@@ -28,7 +33,7 @@ pub async fn serve(context: Shared, reader: OwnedReadHalf, mut writer: OwnedWrit
         )
         .await;
     }
-    if write_daemon(&mut writer, &welcome()).await.is_err() {
+    if write_daemon(&mut writer, &welcome(version)).await.is_err() {
         return;
     }
     let (sender, inputs) = mpsc::channel(INPUT_QUEUE);
@@ -39,7 +44,7 @@ pub async fn serve(context: Shared, reader: OwnedReadHalf, mut writer: OwnedWrit
     });
     tokio::select! {
         _ = read_frames(&context, reader) => {},
-        () = write_input(writer, inputs) => {},
+        () = write_to_capture(&context, ToCapture { version, writer, inputs }) => {},
     }
     drop(attachment);
 }
@@ -108,13 +113,35 @@ fn unpadded(captured: CapturedFrame) -> Result<Frame, FrameSocketError> {
     Ok(frame?)
 }
 
-async fn write_input(writer: OwnedWriteHalf, inputs: mpsc::Receiver<LocalInput>) {
-    let _ = ReceiverStream::new(inputs)
+struct ToCapture {
+    version: u16,
+    writer: OwnedWriteHalf,
+    inputs: mpsc::Receiver<LocalInput>,
+}
+
+async fn write_to_capture(context: &Shared, to: ToCapture) {
+    let until_inputs_close = ReceiverStream::new(to.inputs)
+        .map(|input| Some(DaemonMessage::Input(input)))
+        .chain(futures::stream::once(futures::future::ready(None)));
+    let demand = match to.version >= DEMAND_SINCE {
+        true => demand_changes(context).map(Some).boxed(),
+        false => futures::stream::pending().boxed(),
+    };
+    let _ = futures::stream::select(until_inputs_close, demand)
+        .take_while(|message| futures::future::ready(message.is_some()))
+        .filter_map(futures::future::ready)
         .map(Ok)
-        .try_fold(writer, |mut writer, input| async move {
-            write_daemon(&mut writer, &DaemonMessage::Input(input))
-                .await
-                .map(|()| writer)
+        .try_fold(to.writer, |mut writer, message| async move {
+            write_daemon(&mut writer, &message).await.map(|()| writer)
         })
         .await;
+}
+
+fn demand_changes(context: &Shared) -> impl Stream<Item = DaemonMessage> + Send + 'static {
+    let context = context.clone();
+    WatchStream::new(context.watched_links.subscribe()).map(move |watched_links| {
+        let wanted = !watched_links.is_empty();
+        context.metrics.emit(Event::CaptureDemand { wanted });
+        DaemonMessage::Demand { wanted }
+    })
 }

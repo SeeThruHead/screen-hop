@@ -1,14 +1,14 @@
 [Unit]
 Description=screen-hop host: shows this screen to machines the policy allows and takes their input
-PartOf=graphical-session.target
+PartOf=graphical-session.target hopd.service
 After=graphical-session.target hopd.service
 Wants=hopd.service
 StartLimitIntervalSec=0
 
 [Service]
 ExecStart=%h/.local/bin/hop-host
-Restart=on-failure
-RestartSec=10
+Restart=always
+RestartSec=2
 
 [Install]
 WantedBy=graphical-session.target

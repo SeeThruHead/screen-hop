@@ -90,6 +90,13 @@ pub enum Event {
         role: String,
         reason: String,
     },
+    PeerWatching {
+        peer: String,
+        watching: bool,
+    },
+    CaptureDemand {
+        wanted: bool,
+    },
     FrameSent {
         peer: String,
         seq: u64,

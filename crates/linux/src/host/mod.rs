@@ -43,6 +43,7 @@ use pixels::Shape;
 
 const RETRY_CAPTURE_AFTER: Duration = Duration::from_millis(100);
 const IDLE_WAKE: Duration = Duration::from_secs(1);
+const WAIT_FOR_HOPD: Duration = Duration::from_secs(60);
 const XKB_V1: u32 = 1;
 
 #[derive(Parser)]
@@ -81,6 +82,12 @@ pub fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(HostError::Closed(reason)) => {
+            eprintln!(
+                "hop-host: hopd closed the frame socket ({reason}); the service starts a fresh attachment"
+            );
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("hop-host: {error}");
             ExitCode::FAILURE
@@ -90,12 +97,23 @@ pub fn main() -> ExitCode {
 
 enum Incoming {
     Input(LocalInput),
+    Demand(bool),
     Closed(String),
+}
+
+impl Incoming {
+    fn from_hopd(message: DaemonMessage) -> Option<Incoming> {
+        match message {
+            DaemonMessage::Input(input) => Some(Incoming::Input(input)),
+            DaemonMessage::Demand { wanted } => Some(Incoming::Demand(wanted)),
+            _ => None,
+        }
+    }
 }
 
 fn run(cli: Cli) -> Result<(), HostError> {
     let paths = Paths::resolve(cli.config_dir, cli.state_dir);
-    let attached = frames::attach(&paths.frames(), RoleRequest::Capture)?;
+    let attached = frames::attach_when_up(&paths.frames(), &RoleRequest::Capture, WAIT_FOR_HOPD)?;
     let connection =
         Connection::connect_to_env().map_err(|error| HostError::Wayland(error.to_string()))?;
     let (globals, mut queue) = registry_queue_init::<Host>(&connection)
@@ -108,8 +126,8 @@ fn run(cli: Cli) -> Result<(), HostError> {
         let ended =
             std::iter::repeat_with(|| frames::read_message(&reader)).try_for_each(|message| {
                 message.map(|message| {
-                    if let DaemonMessage::Input(input) = message {
-                        inputs.post(Incoming::Input(input));
+                    if let Some(incoming) = Incoming::from_hopd(message) {
+                        inputs.post(incoming);
                     }
                 })
             });
@@ -154,6 +172,10 @@ fn serve(
             .into_iter()
             .try_for_each(|incoming| match incoming {
                 Incoming::Input(input) => inject(queue, host, input),
+                Incoming::Demand(wanted) => {
+                    host.demanded(wanted);
+                    Ok(())
+                }
                 Incoming::Closed(reason) => Err(HostError::Closed(reason)),
             })?;
         host.tick(&queue.handle());
@@ -238,6 +260,7 @@ pub struct Host {
     frame_size: Option<Size>,
     echo: Option<u64>,
     immediate_next: bool,
+    frames_wanted: bool,
     seq: u64,
     latest: Arc<Latest<CapturedFrame>>,
     cursor: bool,
@@ -291,6 +314,7 @@ impl Host {
             frame_size: None,
             echo: None,
             immediate_next: true,
+            frames_wanted: false,
             seq: 0,
             latest,
             cursor,
@@ -318,9 +342,15 @@ impl Host {
             .map_or(IDLE_WAKE, |at| at.saturating_duration_since(Instant::now()))
     }
 
+    fn demanded(&mut self, wanted: bool) {
+        let starting = wanted && !self.frames_wanted;
+        self.immediate_next = self.immediate_next || starting;
+        self.frames_wanted = wanted;
+    }
+
     fn tick(&mut self, qh: &QueueHandle<Host>) {
         let waiting = self.retry_at.is_some_and(|at| at > Instant::now());
-        if self.pending.is_some() || waiting {
+        if !self.frames_wanted || self.pending.is_some() || waiting {
             return;
         }
         let Some(output) = &self.output else {

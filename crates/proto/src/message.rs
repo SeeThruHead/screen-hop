@@ -3,7 +3,7 @@ use hop_policy::{Channel, MachineName, Offer};
 use hop_wakeup::{WakeId, Wakeup};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct MonoMicros(pub u64);
@@ -18,6 +18,7 @@ pub enum Message {
     PixelFrame(PixelFrame),
     InputEvent(InputEvent),
     Bye,
+    ViewerWatching(ViewerWatching),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,7 @@ impl Message {
             Message::WakeupAck(_) => Flow::Reply(Channel::Wakeup),
             Message::PixelFrame(_) => Flow::Forward(Channel::Pixels),
             Message::InputEvent(_) => Flow::Forward(Channel::Input),
+            Message::ViewerWatching(_) => Flow::Reply(Channel::Pixels),
         }
     }
 }
@@ -110,6 +112,11 @@ pub enum InputKind {
         down: bool,
         modifiers: u32,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewerWatching {
+    pub watching: bool,
 }
 
 pub fn encode(message: &Message) -> Result<Vec<u8>, postcard::Error> {

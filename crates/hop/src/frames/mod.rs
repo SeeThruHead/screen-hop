@@ -17,7 +17,7 @@ use tokio::net::{UnixListener, UnixStream};
 use crate::context::Shared;
 use crate::error::HopError;
 use crate::metrics::Event;
-use wire::{ClientMessage, DaemonMessage, RoleRequest, VERSION, WireError};
+use wire::{ClientMessage, DaemonMessage, OLDEST_VERSION, RoleRequest, VERSION, WireError};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -56,20 +56,23 @@ async fn attach(context: Shared, stream: UnixStream) {
         .map_err(|_| FrameSocketError::Timeout)
         .and_then(|read| read);
     match hello {
-        Ok(ClientMessage::Hello {
-            version: VERSION,
-            role: RoleRequest::Capture,
-        }) => capture::serve(context, reader, writer).await,
-        Ok(ClientMessage::Hello {
-            version: VERSION,
-            role: RoleRequest::Viewer { peer },
-        }) => viewer::serve(context, peer, reader, writer).await,
+        Ok(ClientMessage::Hello { version, role }) if spoken(version) => {
+            let client = Client {
+                version,
+                reader,
+                writer,
+            };
+            match role {
+                RoleRequest::Capture => capture::serve(context, client).await,
+                RoleRequest::Viewer { peer } => viewer::serve(context, peer, client).await,
+            }
+        }
         Ok(ClientMessage::Hello { version, .. }) => {
             refuse(
                 &context,
                 writer,
                 "unknown",
-                format!("frame socket version {version} is not {VERSION}"),
+                format!("frame socket version {version} is not {OLDEST_VERSION} to {VERSION}"),
             )
             .await
         }
@@ -102,9 +105,19 @@ pub async fn write_daemon(
     writer.write_all(&body).await
 }
 
-fn welcome() -> DaemonMessage {
+pub struct Client {
+    pub version: u16,
+    pub reader: OwnedReadHalf,
+    pub writer: OwnedWriteHalf,
+}
+
+fn spoken(version: u16) -> bool {
+    (OLDEST_VERSION..=VERSION).contains(&version)
+}
+
+fn welcome(version: u16) -> DaemonMessage {
     DaemonMessage::Welcome {
-        version: VERSION,
+        version,
         tile_width: u16::try_from(TILE_WIDTH).unwrap_or(u16::MAX),
         tile_height: u16::try_from(TILE_HEIGHT).unwrap_or(u16::MAX),
     }

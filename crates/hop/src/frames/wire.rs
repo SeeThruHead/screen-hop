@@ -3,7 +3,9 @@ use std::sync::Arc;
 use hop_codec::{ChangedTile, Rect};
 use hop_proto::InputKind;
 
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
+pub const OLDEST_VERSION: u16 = 1;
+pub const DEMAND_SINCE: u16 = 2;
 pub const MAX_BODY_BYTES: usize = 256 * 1024 * 1024;
 
 const HELLO: u8 = 0x01;
@@ -12,6 +14,7 @@ const INPUT: u8 = 0x30;
 const WELCOME: u8 = 0x81;
 const REFUSED: u8 = 0x8F;
 const LINK: u8 = 0x90;
+const DEMAND: u8 = 0x91;
 const TILES: u8 = 0xA0;
 
 const ROLE_CAPTURE: u8 = 1;
@@ -101,6 +104,9 @@ pub enum DaemonMessage {
         reason: String,
     },
     Link(LinkState),
+    Demand {
+        wanted: bool,
+    },
     Tiles(TileBatch),
     Input(LocalInput),
 }
@@ -188,6 +194,7 @@ impl DaemonMessage {
                 u8::from(link.pixels),
                 u8::from(link.input),
             ],
+            DaemonMessage::Demand { wanted } => vec![DEMAND, u8::from(*wanted)],
             DaemonMessage::Tiles(batch) => encode_tiles(batch),
             DaemonMessage::Input(input) => encode_input(input),
         }
@@ -208,6 +215,9 @@ impl DaemonMessage {
                 pixels: u8_at(body, 2)? != 0,
                 input: u8_at(body, 3)? != 0,
             })),
+            DEMAND => Ok(DaemonMessage::Demand {
+                wanted: u8_at(body, 1)? != 0,
+            }),
             TILES => decode_tiles(body).map(DaemonMessage::Tiles),
             INPUT => decode_input(body).map(DaemonMessage::Input),
             other => Err(WireError::UnknownType(other)),

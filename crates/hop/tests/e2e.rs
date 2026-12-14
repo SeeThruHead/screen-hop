@@ -301,12 +301,20 @@ struct FrameClient {
 
 impl FrameClient {
     fn connect(machine: &Machine, role: RoleRequest) -> (FrameClient, DaemonMessage) {
+        FrameClient::connect_speaking(machine, 1, role)
+    }
+
+    fn connect_speaking(
+        machine: &Machine,
+        version: u16,
+        role: RoleRequest,
+    ) -> (FrameClient, DaemonMessage) {
         let stream = UnixStream::connect(machine.state().join("frames.sock")).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let mut client = FrameClient { stream };
-        client.send(&ClientMessage::Hello { version: 1, role });
+        client.send(&ClientMessage::Hello { version, role });
         let reply = client.receive();
         (client, reply)
     }
@@ -329,6 +337,15 @@ impl FrameClient {
         std::iter::repeat_with(|| self.receive())
             .find_map(|message| match message {
                 DaemonMessage::Tiles(batch) => Some(batch),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn next_demand(&mut self) -> bool {
+        std::iter::repeat_with(|| self.receive())
+            .find_map(|message| match message {
+                DaemonMessage::Demand { wanted } => Some(wanted),
                 _ => None,
             })
             .unwrap()
@@ -500,6 +517,62 @@ fn a_captured_screen_reaches_the_viewer_bit_exact_and_input_comes_back() {
 
     assert!(eventually(|| metrics_of(&home).contains("input_echoed")));
     assert!(metrics_of(&work).contains("input_delivered"));
+}
+
+fn frames_sent(machine: &Machine) -> Vec<u64> {
+    metrics_of(machine)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event"] == "frame_sent")
+        .filter_map(|event| event["seq"].as_u64())
+        .collect()
+}
+
+#[test]
+fn a_link_encodes_the_screen_only_while_the_peer_has_a_viewer_attached() {
+    let (work, home, _work_daemon, _home_daemon) = viewer_and_host("pixels, wakeup");
+    let (mut capture, welcome) = FrameClient::connect_speaking(&work, 2, RoleRequest::Capture);
+    assert!(matches!(welcome, DaemonMessage::Welcome { version: 2, .. }));
+    assert!(
+        !capture.next_demand(),
+        "capture was asked for frames nobody watches"
+    );
+
+    let unwatched = synthetic(1);
+    capture.send(&capture_message(&synthetic(9), 30, None));
+    capture.send(&capture_message(&unwatched, 60, None));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(frames_sent(&work), Vec::<u64>::new());
+    assert!(!metrics_of(&home).contains("frame_received"));
+
+    let (mut viewer, _) = FrameClient::connect(
+        &home,
+        RoleRequest::Viewer {
+            peer: "work-mac".to_owned(),
+        },
+    );
+    assert!(capture.next_demand(), "capture was not asked for frames");
+    let (screen, first) = watch_until(&mut viewer, Screen::new(), |screen, _| {
+        *screen == tiles_of(&unwatched)
+    });
+    assert_eq!(first.seq, 60);
+    assert!(first.full);
+    let watched = with_square(&unwatched);
+    capture.send(&capture_message(&watched, 90, None));
+    watch_until(&mut viewer, screen, |screen, _| {
+        *screen == tiles_of(&watched)
+    });
+    assert!(metrics_of(&work).contains("peer_watching"));
+
+    drop(viewer);
+    assert!(
+        !capture.next_demand(),
+        "capture kept being asked after the viewer left"
+    );
+    capture.send(&capture_message(&synthetic(4), 120, None));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(frames_sent(&work), vec![60, 90]);
+    assert!(!metrics_of(&home).contains("protocol_violation"));
 }
 
 #[test]

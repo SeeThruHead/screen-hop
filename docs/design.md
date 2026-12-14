@@ -47,13 +47,15 @@ A frame is BGRA, 4 bytes a pixel, rows packed. It is cut into 128x64 tiles, row-
 
 Each link encodes against the last frame it actually sent, so a frame dropped for one slow link never corrupts another. The capture source never encodes; hopd does.
 
-## Frame socket (version 1)
+Pixels are demand-driven. A link encodes nothing until the peer says a viewer is attached there (`ViewerWatching { watching: true }`, sent by the side that receives pixels whenever its count of attached viewers for that peer changes), and stops when it says `false` or the link drops. The links being watched live in one set in hopd's context; the frame socket asks the capture source for frames (`Demand`) only while that set is not empty. On attach the link encodes the newest capture hopd already holds straight away (a delta against what it last sent, or a full frame on a link that never sent one), and the capture source's fresh frame follows. Measured on the headless pair at 1920x1080 with a scrolling screen: hopd on the host side went from about 155% CPU linked with no viewer to 0%, and attach to first picture was 4.8 ms median before (a picture already streamed) and 8.2 ms median after, 38 ms for the first view on a fresh link.
+
+## Frame socket (version 2)
 
 Capture sources and viewers talk to hopd over one Unix stream socket, `$STATE/frames.sock` (default `~/.local/state/screen-hop/frames.sock`), next to the JSON control socket `hopd.sock`. They never touch the network or the codec: a capture source writes whole BGRA frames and injects the input it is handed, and a viewer receives raw BGRA tile rectangles to blit and writes input.
 
 Every message is a 4-byte little-endian length of the body, then the body. The body's first byte is its type. All integers are little-endian; `u8` booleans are 0 or 1. Markers are `u64` chosen by the viewer; 0 means none. Bodies over 256 MiB are refused.
 
-The client's first message is `Hello`; hopd answers `Welcome` or `Refused` and closes after `Refused`. hopd waits 5 s for `Hello`.
+The client's first message is `Hello`; hopd answers `Welcome` (echoing the client's version) or `Refused` and closes after `Refused`. hopd waits 5 s for `Hello` and speaks versions 1 and 2. They differ only in `Demand`: a version 2 capture source is sent `Demand` and captures only while it is wanted; a version 1 capture source is never sent it and is read as before. Clients wait for the socket rather than fail when it is not up yet (`attach_when_up`: retries every 50 ms doubling to 1 s, for up to 60 s in `hop-host`).
 
 | Type | Name | Direction | Body after the type byte |
 |---|---|---|---|
@@ -62,6 +64,7 @@ The client's first message is `Hello`; hopd answers `Welcome` or `Refused` and c
 | `0x8F` | Refused | hopd to client | UTF-8 reason to the end of the body |
 | `0x10` | Frame | capture to hopd | `u64 seq`, `u64 age_micros`, `u64 echoes_marker`, `u32 width`, `u32 height`, `u32 stride`, then pixels: `height` rows of `stride` bytes, each starting with `width * 4` BGRA bytes |
 | `0x30` | Input | viewer to hopd, and hopd to capture | `u64 marker`, `u8 kind`, then by kind: 1 move `i32 x, i32 y`; 2 button `u8 button, u8 down`; 3 scroll `i32 dx, i32 dy`; 4 key `u32 code, u8 down, u32 modifiers` |
+| `0x91` | Demand | hopd to capture (version 2) | `u8 wanted`: 1 while some link's peer has a viewer attached, 0 when none has; sent right after `Welcome` and on every change |
 | `0x90` | Link | hopd to viewer | `u8 up`, `u8 pixels` (the link carries this peer's screen here), `u8 input` (the link carries input from here) |
 | `0xA0` | Tiles | hopd to viewer | `u64 seq`, `u64 echoes_marker`, `u64 received_age_micros`, `u32 width`, `u32 height`, `u8 full`, `u32 count`, then `count` times: `u32 x, u32 y, u32 w, u32 h` and `w * h * 4` BGRA bytes, rows packed |
 
@@ -70,7 +73,7 @@ Capture source:
 - Refused when this machine's policy sends pixels to no machine. One capture source is attached at a time; a newer one takes input over.
 - `seq` is the capture's own frame counter and reaches the viewer unchanged. `age_micros` is how long before writing the message the frame was captured (its own clock); hopd turns it into `captured_at` on its clock, so the two never need a shared clock.
 - `echoes_marker` is the newest input marker already painted into this frame, repeated on later frames until a newer one arrives; 0 until the first.
-- Write frames as fast as they are captured. hopd keeps only the newest frame for each link; a link busy sending skips to the newest frame when it is free. Nothing queues without bound.
+- A version 2 source starts with no frames wanted and captures only between `Demand` 1 and `Demand` 0; its first capture after `Demand` 1 should not wait for a screen change. Version 1 sources write frames as fast as they are captured. hopd keeps only the newest frame for each link; a link busy sending skips to the newest frame when it is free. Nothing queues without bound.
 - Inject every `Input` hopd sends, in order. hopd never drops input: a slow capture source holds up the link instead.
 
 Viewer:
@@ -107,11 +110,12 @@ Host (`hop-host`):
 
 - Capture is `zwlr_screencopy_manager_v1` into a `wl_shm` buffer. The ScreenCast portal was the other choice; it needs a consent dialog per session (or restore tokens), PipeWire's C library and its bindgen, and one more process between the compositor and hopd. Screencopy is a direct, pure-Rust request that Hyprland and every wlroots compositor serve (xdg-desktop-portal-hyprland itself is built on it), it runs inside a headless test compositor, and `copy_with_damage` makes the compositor wait for a change, so a still screen costs nothing.
 - Frames go out latest-only: a writer thread takes the newest captured frame from a one-slot box, so capture never waits on the socket.
+- It speaks frame socket version 2 and asks the compositor for nothing while hopd's `Demand` is 0; the first capture after `Demand` 1 is a plain `copy`, so it does not wait for damage.
 - Input is injected with `zwlr_virtual_pointer_v1` (absolute motion with the frame as extent, on the captured output) and `zwp_virtual_keyboard_v1`, keyed with the seat's own keymap (or `xkbcli compile-keymap` when the seat has no keyboard yet). uinput would need root or a udev rule and would type into whatever session owns the console, including a test's; the virtual protocols stay inside the compositor that is being shown. Neither device exists until hopd hands the host its first input, and hopd only does that when a link agreed input inbound.
 - Markers: after injecting a marked input the host does a Wayland round trip (the compositor has applied it), then takes the next frame with a plain `copy` rather than waiting for damage, so the echo comes back even when the input changed nothing on screen.
 - `--output <name>` picks the output; `--cursor` paints the cursor into frames (off by default, since viewers draw their own).
 
-Units for all three are in `deploy/systemd/` (user units bound to `graphical-session.target`, binaries in `~/.local/bin`). `deploy/install-linux.sh [--host]` builds release binaries, installs them and the units, runs `hop init --name sthdev` if there is no identity, and enables hopd and the viewer launcher; `--host` also enables `hop-host`, for a machine whose policy shows its screen somewhere. Policy is never written by the script.
+Units for all three are in `deploy/systemd/` (user units bound to `graphical-session.target`, binaries in `~/.local/bin`). `deploy/install-linux.sh [--host]` builds release binaries, installs them and the units, runs `hop init --name sthdev` if there is no identity, and enables hopd and the viewer launcher; `--host` also enables `hop-host`, for a machine whose policy shows its screen somewhere. Policy is never written by the script. `hop-host` is part of `hopd.service`, so restarting hopd restarts it; it waits for `frames.sock` instead of failing while hopd binds it, and when hopd closes the socket it exits cleanly and `Restart=always` brings it back, so a hopd restart logs no failure.
 
 ## Policy
 
@@ -187,8 +191,9 @@ Messages (postcard, split into Noise records with a more/last flag, 64 MiB cap):
 | `PixelFrame { seq, captured_at, encoded_at, echoes_marker, width, height, tiles }` | pixels, forward | changed tiles: solid, raw, LZ4, copy-from |
 | `InputEvent { seq, sent_at, marker, kind }` | input, forward | move, button, scroll, key |
 | `Bye` | control | clean close |
+| `ViewerWatching { watching }` | pixels, reply | the receiving side has a viewer of this peer attached, or no longer has one; the sender encodes only while it is true |
 
-Wire rule: postcard has no field tags, so an existing variant never changes shape. New data comes as a new variant at the end of `Message`, and `Hello.protocol` names the version. Old messages stay as golden-byte fixtures that must keep decoding.
+Wire rule: postcard has no field tags, so an existing variant never changes shape. New data comes as a new variant at the end of `Message`, and `Hello.protocol` names the version. Old messages stay as golden-byte fixtures that must keep decoding. Protocol 2 added `ViewerWatching`; a protocol 1 peer could not decode it, so the two refuse each other at `Hello` with a clear reason instead of dropping the link on the first unknown message.
 
 ## Transport selection and failover
 
