@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage="usage: install.sh [--name work-mac] [--mac-mini-key KEY] [--sthdev-key KEY] [--prefix DIR] [--no-launchd]"
+name=work-mac
+mac_mini_key=
+sthdev_key=
+prefix=$HOME
+launchd=yes
+notifier=silent
+app_arguments=("--host" "--no-notifications")
+
+while [ $# -gt 0 ]; do
+  case $1 in
+  --name) name=$2; shift 2 ;;
+  --mac-mini-key) mac_mini_key=$2; shift 2 ;;
+  --sthdev-key) sthdev_key=$2; shift 2 ;;
+  --prefix) prefix=$2; shift 2 ;;
+  --no-launchd) launchd=no; shift ;;
+  *) echo "$usage" >&2; exit 2 ;;
+  esac
+done
+
+here=$(cd "$(dirname "$0")" && pwd)
+bin="$prefix/.local/bin"
+config="$prefix/.config/screen-hop"
+state="$prefix/.local/state/screen-hop"
+agents="$prefix/Library/LaunchAgents"
+logs="$prefix/Library/Logs/screen-hop"
+app="$prefix/Applications/ScreenHop.app"
+
+mkdir -p "$bin" "$prefix/Applications" "$agents" "$logs"
+install -m 755 "$here/bin/hopd" "$here/bin/hop" "$bin/"
+rm -rf "$app"
+ditto "$here/ScreenHop.app" "$app"
+xattr -dr com.apple.quarantine "$app" "$bin/hopd" "$bin/hop" 2>/dev/null || true
+
+hop() { "$bin/hop" --config-dir "$config" --state-dir "$state" "$@"; }
+
+[ -f "$config/identity.json" ] || hop init --name "$name"
+
+if [ -n "$mac_mini_key" ] && [ -n "$sthdev_key" ]; then
+  [ -f "$config/policy.yaml" ] && cp "$config/policy.yaml" "$config/policy.yaml.before-install"
+  sed -e "s|__MAC_MINI_KEY__|$mac_mini_key|" -e "s|__STHDEV_KEY__|$sthdev_key|" \
+    "$here/policy.work-mac.yaml" >"$config/policy.yaml"
+  chmod 600 "$config/policy.yaml"
+  echo "policy written to $config/policy.yaml"
+else
+  echo "no peer keys given: the policy stays default-deny; fill in $here/policy.work-mac.yaml and copy it to $config/policy.yaml"
+fi
+
+render() {
+  sed -e "s|__HOME__|$prefix|g" -e "s|__NOTIFIER__|$notifier|g" "$1"
+}
+app_argument_lines=$(printf '    <string>%s</string>\n' "${app_arguments[@]}")
+render "$here/launchd/hopd.plist" >"$agents/vip.sthloc.screen-hop.hopd.plist"
+app_plist=$(render "$here/launchd/app.plist")
+printf '%s\n' "${app_plist/__APP_ARGUMENTS__/$app_argument_lines}" >"$agents/vip.sthloc.screen-hop.app.plist"
+plutil -lint "$agents/vip.sthloc.screen-hop.hopd.plist" "$agents/vip.sthloc.screen-hop.app.plist" >/dev/null
+
+if [ "$launchd" = yes ]; then
+  domain="gui/$(id -u)"
+  launchctl bootout "$domain/vip.sthloc.screen-hop.app" 2>/dev/null || true
+  launchctl bootout "$domain/vip.sthloc.screen-hop.hopd" 2>/dev/null || true
+  launchctl bootstrap "$domain" "$agents/vip.sthloc.screen-hop.hopd.plist"
+  launchctl bootstrap "$domain" "$agents/vip.sthloc.screen-hop.app.plist"
+  echo "hopd and ScreenHop started as user agents"
+else
+  echo "launchd agents written to $agents but not loaded (--no-launchd)"
+fi
+
+echo
+echo "paste this line into the home machines' policy.yaml under machines:"
+hop pair

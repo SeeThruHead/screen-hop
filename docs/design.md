@@ -223,3 +223,35 @@ Levels as in AGENTS.md: 1 impossible state, 2 types, 3 checked constructor, 4 mo
 ## Ports
 
 hopd listens on TCP 49380 and UDP 49381 (beacons; a taken beacon port only turns discovery off, recorded as `discovery_off`) by default; an explicitly set `--listen` that is taken fails with a clear message. Ports are explicit because peers reach each other through `reach` entries.
+
+## macOS app
+
+`macos/` is a SwiftPM package (`swift build`, `swift test`, no Xcode project); `macos/Scripts/bundle.sh` makes `ScreenHop.app`.
+
+| Target | What it is |
+|---|---|
+| `HopWire` | Pure: frame socket messages byte for byte (golden bytes shared with `crates/hop/tests/frames_wire.rs`), input values and HID to macOS key codes, control socket JSON, `Canvas`, `EchoClock` |
+| `HopLink` | POSIX Unix socket, the Hello handshake (5 s), `Attachment` that reconnects with backoff (0.25 s doubling to 5 s), control client (5 s) |
+| `HopHost` | ScreenCaptureKit capture, `CGVirtualDisplay`, latest-only `Mailbox` to `frames.sock`, `MarkerLedger`, `Injection` (pure) and `Injector` (CGEvent) |
+| `HopViewer` | Metal tile presentation, `InputMapping`, `ViewerSession` with the back action |
+| `ScreenHop` | The menu bar app: `AppState` reduced from actions, the menu a pure function of it, UserNotifications |
+| `hop-probe`, `hop-socket-bench` | Headless proof tools: synthetic 5K capture source, bit-exact verifying viewer, socket timing |
+
+Capture. By default a private 5120x2880 virtual display in a HiDPI 2560x1440 mode (`CGVirtualDisplay`, private API, as the reference app does), so the shared desktop is a 5K screen of its own; `--display main` captures the main display instead. ScreenCaptureKit delivers BGRA sRGB frames at up to 120 Hz; each complete one goes into a latest-only mailbox and the sender writes the locked `CVPixelBuffer` to the socket with its own stride, with no copy in Swift. `age_micros` comes from the frame's display time. A marker is echoed by the first frame whose display time is after the marker's injection. The cursor is drawn into the capture only when input is not agreed inbound; otherwise the viewer's own cursor stands in for it.
+
+Input. `Injector.make` returns an injector only when Accessibility is granted and a link agrees input inbound; otherwise none exists and input from hopd is never posted. Drags follow held buttons, a second click within 500 ms and 4 points is a double click, scroll is a pixel wheel event with the sign the input values define, and modifier keys post `flagsChanged`. Held keys and buttons are released when the capture source detaches.
+
+Viewer. A full-screen window in its own Space. Each changed tile is copied from the received batch into a shared `MTLTexture`, which is blitted to a `CAMetalLayer` drawable of the frame's size: a 5K frame on a 5K Retina screen is 1:1 pixels, other sizes are letterboxed. Before coming forward it records `NSWorkspace.frontmostApplication`; ⌃⌥⌘B or the titlebar Back button yields activation to that app and activates it, and the time until macOS reports it active is `back_done`. Focus loss releases held keys and buttons on the host.
+
+Wake-ups. hopd runs with `--notifier app` on macOS and leaves received rows unshown. The app, once UserNotifications is allowed, asks for them every second and posts "<sender> needs you"; a click reports it and opens that sender's screen. Requests on `hopd.sock` for this, one JSON line each way:
+
+| Request | Answer | Effect |
+|---|---|---|
+| `{"request":"take_wakeups"}` | `{"answer":"wakeups","wakeups":[{"from","id","text"}]}` | hands over unshown rows once, marks them shown, records `wake_shown` |
+| `{"request":"clicked","from","id"}` | `{"answer":"recorded","known":bool}` | marks the row clicked, records `wake_clicked` |
+| `{"request":"view_shown","peer","open_to_picture_micros"}` | `{"answer":"recorded","known":true}` | records `view_shown` |
+| `{"request":"back_done","back_micros","returned"}` | `{"answer":"recorded","known":true}` | records `back_done` |
+
+Socket cost, measured on the Mac mini: a whole 5K frame crosses a Unix socket in 4.8 ms (a memcpy of it takes 1.2 ms), and writing it into a running hopd takes 8.3 ms. That is under a third of a 60 Hz frame even when every pixel changes, so the socket stays; IOSurface handles are the upgrade if 5K at 120 Hz with full-screen changes is wanted.
+
+Install. `macos/Scripts/package-work-mac.sh` builds `screen-hop-work-mac.zip` (app, `hopd`, `hop`, user launchd agents, the work Mac policy template, `install.sh`, `INSTALL.md`). It installs into the user's home only; `INSTALL.md` lists the permissions to grant. Grants follow the code signature: `bundle.sh` signs with an Apple Development identity when the keychain has one, so grants survive rebuilds; an ad-hoc build must be granted again after each install.

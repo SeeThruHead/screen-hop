@@ -1,0 +1,10 @@
+machines:
+  mac-mini: __MAC_MINI_KEY__
+  sthdev: __STHDEV_KEY__
+reach:
+  mac-mini: ["mac-mini.local:49380"]
+  sthdev: ["sthdev.local:49380"]
+allow:
+  - with: [mac-mini, sthdev]
+    send: [pixels, wakeup]
+    receive: [input]
