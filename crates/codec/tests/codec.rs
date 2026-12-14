@@ -320,3 +320,23 @@ fn tile_wire_bytes_never_change() {
     assert_eq!(postcard::to_stdvec(&tiles).unwrap(), golden);
     assert_eq!(postcard::from_bytes::<Vec<Tile>>(&golden).unwrap(), tiles);
 }
+
+#[test]
+fn impossible_sizes_and_strides_are_refused() {
+    assert!(matches!(
+        Frame::from_strided(0, 1, 0, &[]),
+        Err(CodecError::BadSize { .. })
+    ));
+    assert!(matches!(
+        Frame::from_strided(2, 1, 4, &[0; 8]),
+        Err(CodecError::WrongLength { .. })
+    ));
+    assert!(matches!(
+        Frame::new(16_385, 1, vec![0; 16_385 * 4]),
+        Err(CodecError::BadSize { .. })
+    ));
+    assert!(matches!(
+        Picture::decode(None, u32::MAX, u32::MAX, &[]),
+        Err(CodecError::BadSize { .. })
+    ));
+}

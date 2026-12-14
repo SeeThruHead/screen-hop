@@ -26,8 +26,11 @@ impl Frame {
         stride: usize,
         bytes: &[u8],
     ) -> Result<Frame, CodecError> {
+        checked_grid(width, height)?;
         let row_bytes = width as usize * BYTES_PER_PIXEL;
-        let needed = stride * (height as usize).saturating_sub(1) + row_bytes;
+        let needed = stride
+            .saturating_mul((height as usize).saturating_sub(1))
+            .saturating_add(row_bytes);
         if stride < row_bytes || bytes.len() < needed {
             return Err(CodecError::WrongLength {
                 expected: needed,

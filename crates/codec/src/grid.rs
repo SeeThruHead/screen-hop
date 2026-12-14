@@ -14,7 +14,7 @@ pub struct Rect {
 
 impl Rect {
     pub fn byte_len(self) -> usize {
-        self.row_bytes() * self.height as usize
+        self.row_bytes().saturating_mul(self.height as usize)
     }
 
     pub fn row_bytes(self) -> usize {
@@ -35,7 +35,7 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub const MAX_SIDE: u32 = u16::MAX as u32 * TILE_HEIGHT;
+    pub const MAX_SIDE: u32 = 16_384;
 
     pub(crate) fn new(width: u32, height: u32) -> Grid {
         Grid { width, height }
