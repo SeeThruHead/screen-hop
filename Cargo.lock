@@ -1011,6 +1011,7 @@ dependencies = [
  "proptest",
  "thiserror",
  "tokio",
+ "xxhash-rust",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@ hop-policy.workspace = true
 if-addrs.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+xxhash-rust.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
