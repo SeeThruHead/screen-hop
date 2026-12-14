@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -27,9 +28,17 @@ pub fn wanted(context: &Shared) -> Vec<MachineName> {
         .policy
         .machines()
         .map(|(name, _)| name.clone())
-        .filter(|name| !context.policy.reach_of(name).is_empty())
         .filter(|name| !context.policy.grant_for(name).is_nothing())
         .collect()
+}
+
+fn dials(context: &Shared, peer: &MachineName) -> bool {
+    let has_reach = !context.policy.reach_of(peer).is_empty();
+    let lower_key_dials = context
+        .policy
+        .key_of(peer)
+        .is_some_and(|key| context.me.identity.public() < *key);
+    has_reach || lower_key_dials
 }
 
 pub async fn hold(context: Shared, peer: MachineName) {
@@ -54,12 +63,19 @@ async fn step(context: &Shared, peer: &MachineName, state: PeerState) -> PeerSta
 }
 
 async fn candidates(context: &Shared, peer: &MachineName) -> Vec<Candidate> {
-    let addresses = resolve(context.policy.reach_of(peer)).await;
+    let addresses: Vec<SocketAddr> = resolve(context.policy.reach_of(peer))
+        .await
+        .into_iter()
+        .chain(context.discovered_addresses(peer))
+        .collect();
     ranked(&addresses, &SystemInterfaces.interfaces())
 }
 
 async fn dial(context: &Shared, peer: &MachineName) -> PeerState {
     if context.link_to(peer).is_some() {
+        return PeerState::Wait(RETRY_AFTER);
+    }
+    if !dials(context, peer) {
         return PeerState::Wait(RETRY_AFTER);
     }
     let backend = Tcp {

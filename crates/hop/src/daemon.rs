@@ -9,6 +9,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 use crate::context::{Context, ContextParts, Shared};
+use crate::discovery::{self, BeaconOptions};
 use crate::error::HopError;
 use crate::metrics::{Event, Metrics};
 use crate::notifier::Notifier;
@@ -20,6 +21,7 @@ pub struct DaemonOptions {
     pub paths: Paths,
     pub listen: String,
     pub notifier: Notifier,
+    pub beacon: BeaconOptions,
 }
 
 pub fn load_policy(paths: &Paths) -> Result<Policy, HopError> {
@@ -36,7 +38,8 @@ pub async fn run(options: DaemonOptions) -> Result<(), HopError> {
     let listener = TcpListener::bind(&options.listen)
         .await
         .map_err(|error| HopError::Listen(options.listen.clone(), error))?;
-    let bound = listener.local_addr()?.to_string();
+    let bound_address = listener.local_addr()?;
+    let bound = bound_address.to_string();
     std::fs::write(paths.listening(), &bound)?;
     let control_listener = control::bind(&paths.socket())?;
     let frames_listener = frames::bind(&paths.frames())?;
@@ -55,6 +58,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), HopError> {
         frames::serve_forever(context.clone(), frames_listener).boxed(),
         outbox::deliver_forever(context.clone()).boxed(),
         inbox::show_forever(context.clone()).boxed(),
+        discovery::run(context.clone(), options.beacon, bound_address.port()).boxed(),
     ];
     let peer_links = peers::wanted(&context)
         .into_iter()

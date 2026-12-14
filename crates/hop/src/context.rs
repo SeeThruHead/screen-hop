@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use hop_policy::{Agreed, MachineName, Policy};
 use hop_proto::{Message, MonoMicros};
@@ -58,6 +60,7 @@ pub struct Context {
     pub capture_input: Mutex<Option<CaptureInput>>,
     pub views: Mutex<HashMap<MachineName, ViewFeed>>,
     pub input_markers: Mutex<HashMap<u64, MonoMicros>>,
+    pub discovered: Mutex<HashMap<MachineName, HashMap<SocketAddr, Instant>>>,
     next_id: AtomicU64,
 }
 
@@ -84,6 +87,7 @@ impl Context {
             capture_input: Mutex::new(None),
             views: Mutex::new(HashMap::new()),
             input_markers: Mutex::new(HashMap::new()),
+            discovered: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         })
     }
@@ -155,6 +159,39 @@ impl Context {
 
     pub fn marker_echoed(&self, marker: u64) -> Option<MonoMicros> {
         locked(&self.input_markers).remove(&marker)
+    }
+
+    pub fn learn_addresses(
+        &self,
+        peer: &MachineName,
+        addresses: &[SocketAddr],
+        lifetime: Duration,
+    ) -> Vec<SocketAddr> {
+        let now = Instant::now();
+        let mut discovered = locked(&self.discovered);
+        let known = discovered.entry(peer.clone()).or_default();
+        known.retain(|_, until| *until > now);
+        let new: Vec<SocketAddr> = addresses
+            .iter()
+            .filter(|address| !known.contains_key(address))
+            .copied()
+            .collect();
+        known.extend(addresses.iter().map(|address| (*address, now + lifetime)));
+        new
+    }
+
+    pub fn discovered_addresses(&self, peer: &MachineName) -> Vec<SocketAddr> {
+        let now = Instant::now();
+        locked(&self.discovered)
+            .get(peer)
+            .map(|known| {
+                known
+                    .iter()
+                    .filter(|(_, until)| **until > now)
+                    .map(|(address, _)| *address)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 

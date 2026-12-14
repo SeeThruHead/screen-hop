@@ -86,8 +86,16 @@ impl Machine {
     }
 
     fn start(&self, port: u16) -> Daemon {
+        self.start_with_beacons(port, free_udp_port(), &[])
+    }
+
+    fn start_with_beacons(&self, port: u16, beacon_port: u16, beacon_to: &[u16]) -> Daemon {
         let address_file = self.state().join("hopd.addr");
         let _ = std::fs::remove_file(&address_file);
+        let beacon_targets: Vec<String> = beacon_to
+            .iter()
+            .flat_map(|port| ["--beacon-to".to_owned(), format!("127.0.0.1:{port}")])
+            .collect();
         let child = Command::new(env!("CARGO_BIN_EXE_hopd"))
             .arg("--config-dir")
             .arg(self.config())
@@ -97,6 +105,9 @@ impl Machine {
             .arg(format!("127.0.0.1:{port}"))
             .arg("--notifier")
             .arg("silent")
+            .arg("--beacon-port")
+            .arg(beacon_port.to_string())
+            .args(beacon_targets)
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()
@@ -504,4 +515,52 @@ fn a_pair_without_the_pixels_grant_never_opens_the_channel() {
     assert!(!metrics_of(&work).contains("frame_sent"));
     assert!(!metrics_of(&home).contains("frame_received"));
     assert!(!metrics_of(&home).contains("protocol_violation"));
+}
+
+fn free_udp_port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn wakeups_with(machine: &str, key: &str) -> String {
+    format!(
+        "machines:\n  {machine}: {key}\nallow:\n  - with: [{machine}]\n    channels: [wakeup]\n"
+    )
+}
+
+#[test]
+fn machines_with_no_reach_entries_find_each_other_by_beacon() {
+    let mini = Machine::new("mac-mini");
+    let sthdev = Machine::new("sthdev");
+    mini.write_policy(&wakeups_with("sthdev", &sthdev.key()));
+    sthdev.write_policy(&wakeups_with("mac-mini", &mini.key()));
+    let (mini_beacons, sthdev_beacons) = (free_udp_port(), free_udp_port());
+    let _mini_daemon = mini.start_with_beacons(0, mini_beacons, &[sthdev_beacons]);
+    let _sthdev_daemon = sthdev.start_with_beacons(0, sthdev_beacons, &[mini_beacons]);
+    assert!(
+        eventually(|| mini.link_to("sthdev").is_some() && sthdev.link_to("mac-mini").is_some()),
+        "beacons never brought the link up"
+    );
+    let heard = format!("{}{}", metrics_of(&mini), metrics_of(&sthdev));
+    assert!(heard.contains("\"via\":\"beacon\""));
+    assert!(sthdev.wake("mac-mini", "found you").status.success());
+    assert!(eventually(|| mini.inbox().len() == 1));
+}
+
+#[test]
+fn beacons_from_machines_outside_the_policy_are_ignored() {
+    let mini = Machine::new("mac-mini");
+    let sthdev = Machine::new("sthdev");
+    let stranger = Machine::new("stranger");
+    mini.write_policy(&wakeups_with("sthdev", &sthdev.key()));
+    stranger.write_policy(&wakeups_with("mac-mini", &mini.key()));
+    let mini_beacons = free_udp_port();
+    let _mini_daemon = mini.start_with_beacons(0, mini_beacons, &[]);
+    let _stranger_daemon = stranger.start_with_beacons(0, free_udp_port(), &[mini_beacons]);
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(!metrics_of(&mini).contains("peer_discovered"));
+    assert!(mini.link_to("stranger").is_none());
 }

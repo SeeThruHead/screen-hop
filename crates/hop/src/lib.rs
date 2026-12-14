@@ -2,6 +2,7 @@ pub mod cli;
 pub mod context;
 pub mod control;
 pub mod daemon;
+pub mod discovery;
 pub mod error;
 pub mod frames;
 pub mod identity;

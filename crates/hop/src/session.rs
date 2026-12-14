@@ -12,7 +12,7 @@ use crate::context::{LinkHandle, Shared, WakeupSender};
 use crate::input::{InputInbox, InputSender};
 use crate::metrics::Event;
 use crate::pixels::{PixelInbox, PixelSender};
-use crate::{inbox, outbox};
+use crate::{discovery, inbox, outbox};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(5);
@@ -107,13 +107,14 @@ async fn greet(
             protocol: PROTOCOL_VERSION,
             name: context.me.name.clone(),
             offer: Offer::from(grant),
-            candidates: Vec::new(),
+            candidates: discovery::my_candidates(&context.listen),
         }))
         .await?;
     let (first, incoming) = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming.into_future())
         .await
         .map_err(|_| SessionEnd::Timeout)?;
     let hello = check_hello(peer, first)?;
+    discovery::learn_from_hello(context, peer, &hello.candidates);
     Ok((
         Agreed::negotiate(grant, hello.offer),
         Session {

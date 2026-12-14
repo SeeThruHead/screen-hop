@@ -160,7 +160,7 @@ Wire rule: postcard has no field tags, so an existing variant never changes shap
 
 ## Transport selection and failover
 
-Each address a peer can be reached at (from `reach`, later also from a link-local beacon and `Hello.candidates`) becomes a candidate, classified by the local interface whose subnet holds it:
+Each address a peer can be reached at (from `reach`, from its link-local beacon, and from the `Hello.candidates` it sent on any earlier link) becomes a candidate, classified by the local interface whose subnet holds it:
 
 1. Thunderbolt Bridge (`thunderbolt*`, `bridge*`, driver `thunderbolt-net`)
 2. USB networking (`usb*`, drivers `cdc_ether`, `cdc_ncm`, `rndis_host`, `ipheth`, `cdc_eem`)
@@ -168,6 +168,8 @@ Each address a peer can be reached at (from `reach`, later also from a link-loca
 4. Tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`, `tailscale*`)
 
 then by interface link speed. Per peer, a state machine runs `Dial -> Run -> Wait -> Dial`. `Dial` tries candidates fastest first with a 3 s timeout each. `Run` races the session against a probe every 5 s that only tries strictly faster candidates; when one connects, the new session replaces the old. When a session ends, the next dial falls through to whatever is up. Lossless pixels need Thunderbolt or 10GbE; on slower links the M2 lossy path (VideoToolbox HEVC encode, VAAPI decode) takes over.
+
+Discovery: Thunderbolt Bridge and USB links get self-assigned addresses that change on every replug, so `reach` cannot name them. Every 2 s hopd broadcasts a UDP beacon (port 49381, `--beacon-port`) from each Thunderbolt, USB-network or link-local IPv4 interface to that subnet's broadcast address. A beacon is 23 bytes: `HOPB`, version `1`, a 16-byte key fingerprint (xxh3-128 of a fixed domain string and the machine key, not the key itself), and the TCP port, big-endian. No name, no model. A receiver turns a beacon from a key in its policy into a candidate (the sender's address and the announced port, kept 30 s) and ignores everything else; its own beacons are ignored too. The beacon only says where to dial: the Noise handshake still authenticates the key. `Hello.candidates` carries the addresses a machine listens on (every non-loopback address when it listens on `0.0.0.0`), kept 10 minutes, so a link that starts on the LAN learns the cable addresses and the 5 s probe upgrades to them. A machine with `reach` entries for a peer dials it as before; for a peer known only through discovery, only the machine with the lower key dials, so the two never race into two links. On Linux a `thunderbolt-net` interface needs a link-local IPv4 address (NetworkManager `ipv4.method link-local`) for the beacon to go out.
 
 ## The wake-up round trip
 
@@ -212,4 +214,4 @@ Levels as in AGENTS.md: 1 impossible state, 2 types, 3 checked constructor, 4 mo
 
 ## Ports
 
-hopd listens on 49380 by default; an explicitly set `--listen` that is taken fails with a clear message. Ports are explicit because peers reach each other through `reach` entries.
+hopd listens on TCP 49380 and UDP 49381 (beacons; a taken beacon port only turns discovery off, recorded as `discovery_off`) by default; an explicitly set `--listen` that is taken fails with a clear message. Ports are explicit because peers reach each other through `reach` entries.

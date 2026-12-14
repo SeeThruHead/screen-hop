@@ -74,6 +74,14 @@ pub enum Event {
         peer: String,
         reason: String,
     },
+    PeerDiscovered {
+        peer: String,
+        address: String,
+        via: String,
+    },
+    DiscoveryOff {
+        reason: String,
+    },
     FrameClientAttached {
         role: String,
         peer: Option<String>,
