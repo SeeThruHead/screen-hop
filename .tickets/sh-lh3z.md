@@ -1,6 +1,6 @@
 ---
 id: sh-lh3z
-status: open
+status: in_progress
 deps: [sh-jdwz, sh-hcd5]
 links: []
 created: 2026-12-14T10:15:06Z
