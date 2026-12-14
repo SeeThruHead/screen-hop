@@ -1,0 +1,255 @@
+# Gitleaks config for every sth repo on Gitea. This file in the homelab repo is the only
+# one to edit. scripts/mirror and scripts/mirror-scan-daily read it here; scripts/gitleaks-sync
+# copies it to the sth/gitleaks-action repo (the CI job every repo calls) and to each repo's
+# .gitleaks.toml (the lefthook pre-commit hook), so all three always hold the same rules.
+# A repo's own exceptions go in its .gitleaksignore, never in its copy of this file.
+#
+# The default ruleset stays on. The rules below add the token formats the homelab
+# actually uses that the defaults miss or only catch loosely (Gitea, OpenBao, Pocket ID,
+# the sth-mcp router, Pushover, Plex, Proxmox, Home Assistant, Discord bots, .env lines).
+# Each format was checked against the shape of a real token (length, character set and
+# public prefix only) or the vendor's documented format.
+#
+# Rule ids start with "sth-" so they never replace a default rule of the same name.
+# Fixtures: ~/tmp/investigations/gitleaks-rules/fixtures (one fake per rule).
+
+title = "homelab gitleaks config"
+
+[extend]
+useDefault = true
+
+# Gitea personal access tokens are 40 lowercase hex, no prefix. Bare 40 hex is also a
+# git commit id, so the rule needs a Gitea or "Authorization: token" context.
+[[rules]]
+id = "sth-gitea-token"
+description = "Gitea access token (40 hex) next to a Gitea or Authorization: token context"
+regex = '''(?i)(?:gitea[\w.-]{0,40}?(?:token|pat|key|password)[\w.-]{0,10}["']?\s*[:=]\s*["']?|authorization:\s*token\s+|//[\w.-]+:)([0-9a-f]{40})(?:[^0-9a-f]|$)'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["gitea", "authorization", "token"]
+
+# OpenBao tokens are "s." plus 24 alphanumerics (OpenBao dropped the hvs. prefix);
+# HashiCorp Vault uses hvs. / hvb. / hvr. with long bodies.
+[[rules]]
+id = "sth-openbao-token"
+description = "OpenBao or Vault token (hvs./hvb./hvr., or s. with a token context)"
+regex = '''(?:\b(hv[sbr]\.[A-Za-z0-9_-]{24,200})|(?i:(?:bao|vault)[\w.-]{0,20}token|x-vault-token|client_token)["']?\s*[:=]\s*["']?(s\.[A-Za-z0-9]{24}))\b'''
+entropy = 3.2
+keywords = ["hvs.", "hvb.", "hvr.", "bao", "vault", "client_token"]
+
+# AppRole role_id / secret_id are UUIDs; only the context makes them a secret.
+[[rules]]
+id = "sth-openbao-approle"
+description = "OpenBao AppRole role_id or secret_id"
+regex = '''(?i)(?:secret[_-]?id|role[_-]?id)["']?\s*[:=]\s*["']?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b'''
+secretGroup = 1
+keywords = ["secret_id", "secret-id", "secretid", "role_id", "role-id", "roleid"]
+
+# Pocket ID API keys are 32 alphanumerics, sent in the X-API-KEY header.
+[[rules]]
+id = "sth-pocketid-api-key"
+description = "Pocket ID API key (32 alphanumerics) in a Pocket ID or X-API-KEY context"
+regex = '''(?i)(?:pocket[\w-]{0,3}id[\w.-]{0,30}?(?:api[\w-]?key|token|key)|x-api-key)["']?\s*[:=]\s*["']?([A-Za-z0-9]{32})\b'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["pocket", "x-api-key"]
+
+# sth-mcp router client tokens are opaque: 43 base64url (32 random bytes), 64 hex or
+# 41 alphanumerics. They live in ROUTER_TOKEN_<NAME> and the STH_MCP_TOKEN file.
+[[rules]]
+id = "sth-mcp-router-token"
+description = "sth-mcp router client token assigned to ROUTER_TOKEN_* / STH_MCP_TOKEN / MCP_ROUTER_*"
+regex = '''(?i)(?:ROUTER_TOKEN_[A-Z0-9_]+|STH_MCP_TOKEN|MCP_ROUTER_[A-Z0-9_]*(?:TOKEN|PASSWORD))["']?\s*[:=]\s*["']?([A-Za-z0-9_-]{32,64})\b'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["router_token", "sth_mcp_token", "mcp_router"]
+
+# Pushover application tokens and user/group keys are 30 alphanumerics.
+[[rules]]
+id = "sth-pushover-key"
+description = "Pushover app token or user key (30 alphanumerics)"
+regex = '''(?i)pushover[\w.-]{0,30}?(?:token|key|user|app)[\w.-]{0,10}["']?\s*[:=]\s*["']?([A-Za-z0-9]{30})\b'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["pushover"]
+
+# Plex tokens are 20 characters of [A-Za-z0-9_-], seen as X-Plex-Token=... in URLs.
+[[rules]]
+id = "sth-plex-token"
+description = "Plex token (20 chars) as X-Plex-Token or PLEX_TOKEN"
+regex = '''(?i)(?:x-plex-token|plex[\w.-]{0,20}?token)["']?\s*[:=]\s*["']?([A-Za-z0-9_-]{20})(?:[^A-Za-z0-9_-]|$)'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["plex"]
+[[rules.allowlists]]
+description = "placeholders that happen to be 20 chars (your-plex-token-here)"
+regexTarget = "secret"
+regexes = ['''(?i)(?:your|here|token|example|xxxx)''']
+
+# Tailscale keys: tskey-<type>-<key id>-<secret> (auth, api, client, scim, webhook).
+[[rules]]
+id = "sth-tailscale-key"
+description = "Tailscale auth, API, OAuth client, SCIM or webhook key"
+regex = '''\b(tskey-(?:auth|api|client|scim|webhook)-[A-Za-z0-9]{4,}-[A-Za-z0-9]{16,})\b'''
+entropy = 3.0
+keywords = ["tskey-"]
+
+# Anthropic: sk-ant-api03- (API keys), sk-ant-admin01- (admin), sk-ant-oat01- / -ort01-
+# (Claude OAuth access and refresh tokens, which the defaults do not cover).
+[[rules]]
+id = "sth-anthropic-key"
+description = "Anthropic API key, admin key or Claude OAuth token"
+regex = '''\b(sk-ant-(?:api|admin|oat|ort)\d{2}-[A-Za-z0-9_-]{60,120})'''
+entropy = 3.5
+keywords = ["sk-ant-"]
+
+# OpenAI: sk-proj- / sk-svcacct- / sk-admin- project and service keys, and legacy sk- keys
+# that carry the T3BlbkFJ marker.
+[[rules]]
+id = "sth-openai-key"
+description = "OpenAI API key (sk-proj-, sk-svcacct-, sk-admin-, legacy sk-...T3BlbkFJ...)"
+regex = '''\b(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,200}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20})(?:[^A-Za-z0-9_-]|$)'''
+entropy = 3.5
+keywords = ["sk-proj-", "sk-svcacct-", "sk-admin-", "t3blbkfj"]
+
+# GitHub: classic (ghp_, gho_, ghu_, ghs_, ghr_ + 36) and fine-grained
+# (github_pat_ + 22 + _ + 59, 93 chars in all, matching the real publish token's length).
+[[rules]]
+id = "sth-github-token"
+description = "GitHub personal, OAuth, app or fine-grained token"
+regex = '''\b(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59})\b'''
+entropy = 3.5
+keywords = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]
+
+[[rules]]
+id = "sth-npm-token"
+description = "npm access token (npm_ + 36)"
+regex = '''\b(npm_[A-Za-z0-9]{36})\b'''
+entropy = 3.5
+keywords = ["npm_"]
+
+# Any PEM or OpenSSH private key block, including PGP private key blocks.
+[[rules]]
+id = "sth-private-key"
+description = "Private key block (RSA, EC, DSA, OpenSSH, PKCS8, encrypted, PGP)"
+regex = '''(-----BEGIN[ A-Z0-9]{0,20}PRIVATE KEY(?: BLOCK)?-----[\s\S]{64,}?-----END[ A-Z0-9]{0,20}PRIVATE KEY(?: BLOCK)?-----)'''
+keywords = ["private key"]
+
+# .env and shell assignments of a secret-named variable. Placeholders and references
+# (${VAR}, <...>, changeme, example) are skipped by the value pattern, the stopwords
+# and the entropy minimum.
+[[rules]]
+id = "sth-env-secret"
+description = "Secret-named assignment (*_TOKEN, *_SECRET, *_PASSWORD, *_API_KEY ...) with a high-entropy value"
+regex = '''(?m)^\s*(?:export\s+)?[A-Z][A-Z0-9_]*(?:_TOKEN|_SECRET|_SECRET_KEY|_PASSWORD|_PASSWD|_PASS|_API_KEY|_APIKEY|_ACCESS_KEY|_PRIVATE_KEY|_CLIENT_SECRET)\s*=\s*["']?([^\s"'#$<>{}]{12,})'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["_token", "_secret", "_password", "_passwd", "_pass", "_api_key", "_apikey", "_access_key", "_private_key"]
+[[rules.allowlists]]
+description = "placeholders that are long enough to pass the length check"
+regexTarget = "match"
+regexes = ['''(?i)(?:changeme|change-me|example|placeholder|your[_-]|xxxx|redacted|dummy|notasecret)''']
+[[rules.allowlists]]
+description = "lowercase word placeholders such as pushover-app-token or SG.sendgrid-api-key (the homelab .env.example files)"
+regexTarget = "secret"
+regexes = ['''^(?:[A-Z]{2,4}\.)?[a-z]+(?:[-_.][a-z]+)*[-_.](?:token|key|secret|password|pass|here|value)(?:[-_.][a-z]+)*$''']
+
+# scheme://user:password@host. Weak dev passwords (postgres:postgres) fall under the
+# entropy minimum; anything random enough to be a real password is reported.
+[[rules]]
+id = "sth-basic-auth-url"
+description = "Credentials embedded in a URL (scheme://user:password@host)"
+regex = '''\b[a-z][a-z0-9+.-]{1,20}://[^\s:/@"'`]{1,64}:([^\s:/@"'`$<>{}]{8,128})@[A-Za-z0-9.-]+'''
+secretGroup = 1
+entropy = 3.3
+keywords = ["://"]
+[[rules.allowlists]]
+description = "placeholder passwords"
+regexTarget = "secret"
+regexes = ['''(?i)^(?:password|passw0rd|changeme|example|secret|your[_-]?password|\*+|x+)$''']
+
+# Cloudflare: scannable format (cfut_ user token, cfat_ account token, cfk_ global key,
+# cfast_ Access service token secret; 40 chars + checksum, per Cloudflare's token
+# formats doc), and older 40-char tokens next to a Cloudflare variable name.
+[[rules]]
+id = "sth-cloudflare-api-token"
+description = "Cloudflare API token or key"
+regex = '''(?:\b(cf(?:ut|at|k|ast)_[A-Za-z0-9]{40,60})\b|(?i:cloudflare[\w.-]{0,20}?(?:token|key)|cf_api_token|cf_api_key|cf_token)["']?\s*[:=]\s*["']?([A-Za-z0-9_-]{40})\b)'''
+entropy = 3.5
+keywords = ["cfut_", "cfat_", "cfk_", "cfast_", "cloudflare", "cf_api", "cf_token"]
+
+# Discord bot tokens: base64 bot id (24-28, starts M/N/O) . 6 timestamp chars . 27-40 HMAC.
+# The tether bot token has segments 26.6.38.
+[[rules]]
+id = "sth-discord-bot-token"
+description = "Discord bot token"
+regex = '''\b([MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40})\b'''
+entropy = 3.5
+# No keywords: a bot token is often passed bare (client.login("...")), so the rule runs on every line.
+
+# Proxmox API tokens: user@realm!tokenid=UUID, with or without the PVEAPIToken= header form.
+[[rules]]
+id = "sth-proxmox-api-token"
+description = "Proxmox VE API token (user@realm!id=uuid)"
+regex = '''[A-Za-z0-9._-]+@[A-Za-z0-9.-]+![A-Za-z0-9._-]+[=:]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b'''
+secretGroup = 1
+keywords = ["pveapitoken", "@pam!", "@pve!", "!"]
+
+# Home Assistant long-lived access tokens are HS256 JWTs whose payload begins {"iss":"
+# (base64 eyJpc3MiOi, the 11th char depends on the issuer) and whose signature is 43 chars.
+[[rules]]
+id = "sth-home-assistant-token"
+description = "Home Assistant long-lived access token"
+regex = '''\b(eyJ[A-Za-z0-9_-]{15,}\.eyJpc3MiOi[A-Za-z0-9_-]{40,}\.[A-Za-z0-9_-]{43})(?:[^A-Za-z0-9_-]|$)'''
+keywords = ["eyjpc3mioi"]
+
+# Any other JWT (header.payload.signature). The wiki API keys are this shape.
+[[rules]]
+id = "sth-jwt"
+description = "JSON Web Token"
+regex = '''\b(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,})(?:[^A-Za-z0-9_-]|$)'''
+entropy = 3.0
+keywords = ["eyj"]
+[[rules.allowlists]]
+description = "a Home Assistant token is already reported by sth-home-assistant-token"
+regexTarget = "secret"
+regexes = ['''^eyJ[A-Za-z0-9_-]+\.eyJpc3MiOi[A-Za-z0-9_-]{40,}\.[A-Za-z0-9_-]{43}$''']
+
+# Global allowlist: only things that are never secrets.
+[[allowlists]]
+description = "Lockfiles hold integrity hashes (sha512-..., sha1 tarball ids) and registry URLs, never credentials"
+paths = [
+  '''(?:^|/)pnpm-lock\.yaml$''',
+  '''(?:^|/)package-lock\.json$''',
+  '''(?:^|/)npm-shrinkwrap\.json$''',
+  '''(?:^|/)yarn\.lock$''',
+  '''(?:^|/)bun\.lockb?$''',
+  '''(?:^|/)Cargo\.lock$''',
+  '''(?:^|/)go\.sum$''',
+  '''(?:^|/)flake\.lock$''',
+  '''(?:^|/)uv\.lock$''',
+  '''(?:^|/)poetry\.lock$''',
+]
+
+[[allowlists]]
+description = "tokenHash / mcpTokenHash in the sth-herdr and sth-seat stack configs: base64url(sha256(token)), 43 chars. A hash of a 256-bit random token cannot be turned back into the token; the token itself lives only on its machine"
+regexTarget = "line"
+regexes = ['''^\s*(?:mcp)?[tT]okenHash:\s*["']?[A-Za-z0-9_-]{43}["']?\s*$''']
+
+[[allowlists]]
+description = "No-Intro / ROM DAT entries (romserve, sth-retro): crc, md5 and sha1 checksums of ROM files, public catalogue data"
+regexTarget = "line"
+regexes = ['''\bcrc[ =]"?[0-9A-Fa-f]{8}"?\s+md5[ =]"?[0-9A-Fa-f]{32}"?\s+sha1[ =]"?[0-9A-Fa-f]{40}''']
+
+[[allowlists]]
+description = "RetroArch's discord_app_id setting: the public Discord application id RetroArch ships in its default config"
+regexTarget = "line"
+regexes = ['''\bdiscord_app_id\s*=\s*"\d{17,20}"''']
+
+[[allowlists]]
+description = "This config, its copies (a repo's root .gitleaks.toml, the action repo's gitleaks.toml) and the rule fixtures: they hold token-shaped regexes and fake tokens generated by pattern (make-fixtures.sh), never real values, so a scan must not report the scanner's own rules"
+paths = [
+  '''(?:^|/)scripts/gitleaks\.toml$''',
+  '''^\.?gitleaks\.toml$''',
+  '''(?:^|/)gitleaks-rules/fixtures/''',
+]
