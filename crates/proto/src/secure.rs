@@ -208,7 +208,7 @@ fn read_message<R>(
     reader: R,
     transport: &StatelessTransportState,
     nonce: u64,
-    assembled: Vec<u8>,
+    assembled: Vec<Vec<u8>>,
 ) -> ReadMessage<'_, R>
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -218,12 +218,12 @@ where
         let mut plain = vec![0u8; record.len()];
         let length = transport.read_message(nonce, &record, &mut plain)?;
         let (flag, chunk) = plain[..length].split_first().ok_or(ProtoError::Malformed)?;
-        let assembled: Vec<u8> = assembled.into_iter().chain(chunk.iter().copied()).collect();
-        if assembled.len() > MAX_MESSAGE_BYTES {
+        let assembled: Vec<Vec<u8>> = assembled.into_iter().chain([chunk.to_vec()]).collect();
+        if assembled.iter().map(Vec::len).sum::<usize>() > MAX_MESSAGE_BYTES {
             return Err(ProtoError::TooLarge);
         }
         match *flag {
-            LAST => Ok((decode(&assembled)?, reader, nonce + 1)),
+            LAST => Ok((decode(&assembled.concat())?, reader, nonce + 1)),
             MORE => read_message(reader, transport, nonce + 1, assembled).await,
             _ => Err(ProtoError::Malformed),
         }
@@ -264,7 +264,7 @@ async fn write_message<W: AsyncWrite + Unpin>(
             (writer, nonce),
             |(writer, nonce), (index, chunk)| async move {
                 let flag = if index == last { LAST } else { MORE };
-                let plain: Vec<u8> = std::iter::once(flag).chain(chunk.iter().copied()).collect();
+                let plain: Vec<u8> = [&[flag][..], chunk].concat();
                 let mut record = vec![0u8; plain.len() + TAG];
                 let length = transport.write_message(nonce, &plain, &mut record)?;
                 let writer = write_record(writer, &record[..length]).await?;

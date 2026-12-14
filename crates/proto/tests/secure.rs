@@ -3,8 +3,8 @@
 use futures::{SinkExt, StreamExt};
 use hop_policy::{Channel, ChannelSet, MachineName, Offer};
 use hop_proto::{
-    Flow, Hello, Identity, Message, MonoMicros, PROTOCOL_VERSION, PixelFrame, Role, Tile,
-    TileEncoding, decode, encode, secure,
+    Flow, Hello, Identity, InputEvent, InputKind, Message, MonoMicros, PROTOCOL_VERSION,
+    PixelFrame, Role, Tile, TileEncoding, decode, encode, secure,
 };
 use hop_wakeup::{UnixMillis, WakeId, WakeText, Wakeup};
 use proptest::prelude::*;
@@ -145,4 +145,61 @@ proptest! {
         });
         prop_assert_eq!(decode(&encode(&frame).unwrap()).unwrap(), frame);
     }
+}
+
+#[test]
+fn wire_bytes_of_a_pixel_frame_never_change() {
+    let frame = Message::PixelFrame(PixelFrame {
+        seq: 300,
+        captured_at: MonoMicros(5),
+        encoded_at: MonoMicros(6),
+        echoes_marker: Some(7),
+        width: 5120,
+        height: 2880,
+        tiles: vec![
+            Tile {
+                column: 1,
+                row: 2,
+                encoding: TileEncoding::Solid([1, 2, 3, 4]),
+            },
+            Tile {
+                column: 300,
+                row: 0,
+                encoding: TileEncoding::Raw(vec![9, 9]),
+            },
+            Tile {
+                column: 0,
+                row: 0,
+                encoding: TileEncoding::Lz4(vec![7]),
+            },
+            Tile {
+                column: 3,
+                row: 4,
+                encoding: TileEncoding::CopyFrom { column: 5, row: 6 },
+            },
+        ],
+    });
+    let golden: Vec<u8> = vec![
+        5, 172, 2, 5, 6, 1, 7, 128, 40, 192, 22, 4, 1, 2, 0, 1, 2, 3, 4, 172, 2, 0, 1, 2, 9, 9, 0,
+        0, 2, 1, 7, 3, 4, 3, 5, 6,
+    ];
+    assert_eq!(encode(&frame).unwrap(), golden);
+    assert_eq!(decode(&golden).unwrap(), frame);
+}
+
+#[test]
+fn wire_bytes_of_an_input_event_never_change() {
+    let event = Message::InputEvent(InputEvent {
+        seq: 1,
+        sent_at: MonoMicros(2),
+        marker: None,
+        kind: InputKind::Key {
+            code: 4,
+            down: true,
+            modifiers: 3,
+        },
+    });
+    let golden: Vec<u8> = vec![6, 1, 2, 0, 3, 4, 1, 3];
+    assert_eq!(encode(&event).unwrap(), golden);
+    assert_eq!(decode(&golden).unwrap(), event);
 }

@@ -1,3 +1,4 @@
+use hop_codec::Tile;
 use hop_policy::{Channel, MachineName, Offer};
 use hop_wakeup::{WakeId, Wakeup};
 use serde::{Deserialize, Serialize};
@@ -80,21 +81,6 @@ pub struct PixelFrame {
     pub width: u32,
     pub height: u32,
     pub tiles: Vec<Tile>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Tile {
-    pub column: u16,
-    pub row: u16,
-    pub encoding: TileEncoding,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TileEncoding {
-    Solid([u8; 4]),
-    Raw(Vec<u8>),
-    Lz4(Vec<u8>),
-    CopyFrom { column: u16, row: u16 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

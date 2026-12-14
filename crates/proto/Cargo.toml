@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 futures.workspace = true
+hop-codec.workspace = true
 hop-policy.workspace = true
 hop-wakeup.workspace = true
 postcard.workspace = true
