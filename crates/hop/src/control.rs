@@ -5,7 +5,8 @@ use futures::StreamExt;
 use hop_policy::{ChannelSet, MachineName};
 use hop_wakeup::WakeId;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::net::unix::OwnedReadHalf;
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::app_steer::{AppOutcome, SteerForApp};
@@ -147,19 +148,26 @@ pub async fn serve_forever(context: Shared, listener: UnixListener) {
 
 async fn answer(context: Shared, stream: UnixStream) {
     let (reader, mut writer) = stream.into_split();
-    let line = BufReader::new(reader)
-        .lines()
-        .next_line()
-        .await
-        .ok()
-        .flatten();
+    let mut lines = BufReader::new(reader).lines();
+    let line = lines.next_line().await.ok().flatten();
     let request = line.and_then(|line| serde_json::from_str::<Request>(&line).ok());
     let reply = match request {
+        Some(Request::TakeSteer) => take_steer_while_app_listens(&context, &mut lines).await,
         Some(request) => Some(reply_to(&context, request).await),
         None => None,
     };
     if let Some(text) = reply.and_then(|reply| serde_json::to_string(&reply).ok()) {
         let _ = writer.write_all(format!("{text}\n").as_bytes()).await;
+    }
+}
+
+async fn take_steer_while_app_listens(
+    context: &Shared,
+    app_connection: &mut Lines<BufReader<OwnedReadHalf>>,
+) -> Option<Answer> {
+    tokio::select! {
+        steer = context.app.take() => Some(Answer::Steer { steer }),
+        _ = app_connection.next_line() => None,
     }
 }
 

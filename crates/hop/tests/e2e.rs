@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hop::frames::wire::{
     CapturedFrame, ClientMessage, DaemonMessage, LocalInput, RoleRequest, TileBatch, body_length,
@@ -994,6 +994,64 @@ fn the_mac_app_takes_a_hop_and_reports_what_it_did() {
     assert_eq!(steer["action"], "to");
     assert_eq!(steer["machine"], "sthdev");
     assert_eq!(recorded["known"], true);
+}
+
+#[test]
+fn a_hop_reaches_the_restarted_mac_app_not_the_one_that_quit() {
+    let mac_mini = Machine::new("mac-mini").notified_by_app();
+    let sthdev = Machine::new("sthdev");
+    mac_mini.write_policy(&format!(
+        "machines:\n  sthdev: {}\nallow:\n  - with: [sthdev]\n{EVERYTHING_AND_STEER}",
+        sthdev.key()
+    ));
+    let mac_mini_daemon = mac_mini.start(0);
+    sthdev.write_policy(&format!(
+        "machines:\n  mac-mini: {}\nreach:\n  mac-mini: [\"{}\"]\nallow:\n  - with: [mac-mini]\n{EVERYTHING_AND_STEER}",
+        mac_mini.key(),
+        reach(mac_mini_daemon.port)
+    ));
+    let _sthdev_daemon = sthdev.start(0);
+    assert!(eventually(|| sthdev.link_to("mac-mini").is_some()));
+    real_input(&mac_mini, 0);
+    assert!(eventually(|| seat_seen_from(&sthdev) == "mac-mini"));
+
+    let socket = mac_mini.state().join("hopd.sock");
+    let quit_app = UnixStream::connect(&socket).unwrap();
+    (&quit_app)
+        .write_all(format!("{}\n", serde_json::json!({"request": "take_steer"})).as_bytes())
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(quit_app);
+    std::thread::sleep(Duration::from_millis(300));
+
+    let app = std::thread::spawn(move || {
+        let ask = |request: Value| {
+            let mut stream = UnixStream::connect(&socket).unwrap();
+            stream.write_all(format!("{request}\n").as_bytes()).unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).unwrap();
+            serde_json::from_str::<Value>(answer.trim()).unwrap()
+        };
+        let taken = ask(serde_json::json!({"request": "take_steer"}));
+        ask(
+            serde_json::json!({"request": "steered", "id": taken["steer"]["id"], "outcome": "shown"}),
+        )
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let started = Instant::now();
+    let (code, shown) = hop_json(&sthdev, &["to", "sthdev", "--json"]);
+    let recorded = app.join().unwrap();
+    assert_eq!(
+        (code, shown["outcome"].as_str()),
+        (0, Some("shown")),
+        "{shown}"
+    );
+    assert_eq!(recorded["known"], true);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]
