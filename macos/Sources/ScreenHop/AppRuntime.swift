@@ -17,9 +17,15 @@ struct LaunchOptions {
       paths: HopPaths.resolve(stateDirectory: arguments.string("state-dir")),
       view: arguments.string("view"),
       host: arguments.flags.contains("host"),
-      target: arguments.string("display") == "main" ? .main : .fiveK,
+      target: CaptureTarget.parse(arguments.string("display") ?? configuredDisplay()),
       notifications: !arguments.flags.contains("no-notifications"),
       backAfterSeconds: arguments.string("back-after").flatMap(Double.init))
+  }
+
+  static func configuredDisplay() -> String? {
+    let file = FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent(".config/screen-hop/display")
+    return try? String(contentsOf: file, encoding: .utf8)
   }
 }
 

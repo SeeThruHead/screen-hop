@@ -8,10 +8,26 @@ import HopWire
 import ScreenCaptureKit
 
 public enum CaptureTarget: Equatable, Sendable {
-  case virtual(width: Int, height: Int, refreshRate: Double)
+  case virtual(width: Int, height: Int, refreshRate: Double, hiDPI: Bool, mirrorsPhysical: Bool)
   case main
 
-  public static let fiveK = CaptureTarget.virtual(width: 5120, height: 2880, refreshRate: 60)
+  public static let fiveK = CaptureTarget.virtual(
+    width: 5120, height: 2880, refreshRate: 60, hiDPI: true, mirrorsPhysical: false)
+
+  public static func parse(_ text: String?) -> CaptureTarget {
+    guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return .fiveK }
+    guard text != "main" else { return .main }
+    return sized(text) ?? .fiveK
+  }
+
+  private static func sized(_ text: String) -> CaptureTarget? {
+    let sizeAndRate = text.lowercased().split(separator: "@")
+    let sides = sizeAndRate.first.map { $0.split(separator: "x").compactMap { Int($0) } } ?? []
+    guard sides.count == 2, let width = sides.first, let height = sides.last else { return nil }
+    guard (640...8192).contains(width), (480...8192).contains(height) else { return nil }
+    let rate = sizeAndRate.dropFirst().first.flatMap { Double($0) } ?? 60
+    return .virtual(width: width, height: height, refreshRate: rate, hiDPI: false, mirrorsPhysical: true)
+  }
 }
 
 public enum CaptureError: Error, CustomStringConvertible {
@@ -141,8 +157,9 @@ public final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @u
     switch target {
     case .main:
       return CGMainDisplayID()
-    case .virtual(let width, let height, let rate):
-      let id = hop_virtual_display_create(UInt32(width), UInt32(height), rate)
+    case .virtual(let width, let height, let rate, let hiDPI, let mirrorsPhysical):
+      let id = hop_virtual_display_create(
+        UInt32(width), UInt32(height), rate, hiDPI ? 1 : 0, mirrorsPhysical ? 1 : 0)
       guard id != 0 else { throw CaptureError.noVirtualDisplay }
       return id
     }
